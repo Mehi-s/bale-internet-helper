@@ -1,0 +1,109 @@
+name: Bale bot bounded segment
+description: Run one bounded bot segment, seal the SQLite state, and upload an encrypted checkpoint artifact.
+inputs:
+  segment:
+    description: Segment number used in the artifact name
+    required: true
+  deadline_epoch:
+    description: Absolute Unix timestamp when the whole session must stop
+    required: true
+  segment_seconds:
+    description: Maximum duration for this segment
+    required: false
+    default: "3000"
+  bale_bot_token:
+    description: Bale bot token
+    required: false
+    default: ""
+  allowed_user_ids:
+    description: Allowlisted Bale numeric user IDs
+    required: false
+    default: ""
+  telegram_api_id:
+    description: Telegram API ID
+    required: false
+    default: ""
+  telegram_api_hash:
+    description: Telegram API hash
+    required: false
+    default: ""
+  telegram_session:
+    description: Telethon StringSession value
+    required: false
+    default: ""
+  state_encryption_key:
+    description: Fernet key for encrypted checkpoints
+    required: false
+    default: ""
+  telegram_proxy:
+    description: Optional Telegram proxy URL
+    required: false
+    default: ""
+  youtube_proxy:
+    description: Optional YouTube and search proxy URL
+    required: false
+    default: ""
+  youtube_cookies:
+    description: Optional Netscape cookies for yt-dlp
+    required: false
+    default: ""
+  google_api_key:
+    description: Optional Google Programmable Search API key
+    required: false
+    default: ""
+  google_cse_id:
+    description: Optional Google Programmable Search engine ID
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Run bot segment ${{ inputs.segment }}
+      shell: bash
+      env:
+        PYTHONUTF8: "1"
+        PYTHONIOENCODING: "utf-8"
+        BALE_BOT_TOKEN: ${{ inputs.bale_bot_token }}
+        ALLOWED_USER_IDS: ${{ inputs.allowed_user_ids }}
+        TELEGRAM_API_ID: ${{ inputs.telegram_api_id }}
+        TELEGRAM_API_HASH: ${{ inputs.telegram_api_hash }}
+        TELEGRAM_SESSION: ${{ inputs.telegram_session }}
+        STATE_ENCRYPTION_KEY: ${{ inputs.state_encryption_key }}
+        TELEGRAM_PROXY: ${{ inputs.telegram_proxy }}
+        YOUTUBE_PROXY: ${{ inputs.youtube_proxy }}
+        YOUTUBE_COOKIES: ${{ inputs.youtube_cookies }}
+        GOOGLE_API_KEY: ${{ inputs.google_api_key }}
+        GOOGLE_CSE_ID: ${{ inputs.google_cse_id }}
+        SEGMENT_SECONDS: ${{ inputs.segment_seconds }}
+        BOT_DEADLINE_EPOCH: ${{ inputs.deadline_epoch }}
+      run: python -m bale_bot
+    - name: Seal encrypted state checkpoint
+      if: ${{ always() }}
+      shell: bash
+      env:
+        STATE_ENCRYPTION_KEY: ${{ inputs.state_encryption_key }}
+      run: |
+        mkdir -p checkpoint
+        rm -f checkpoint/state.db.enc
+        if [ -f data/state.db ]; then
+          python scripts/state_snapshot.py --db data/state.db --output checkpoint/state.db.enc
+        else
+          echo "No SQLite state file was created in this segment; nothing to seal."
+        fi
+    - name: Upload encrypted checkpoint artifact
+      if: ${{ always() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: bale-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.segment }}
+        path: checkpoint/state.db.enc
+        if-no-files-found: ignore
+        retention-days: 2
+    - name: Prune old encrypted checkpoint artifacts
+      if: ${{ always() }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        if [ -f checkpoint/state.db.enc ]; then
+          python scripts/prune_artifacts.py --repo "$GITHUB_REPOSITORY" --prefix "bale-state-" --keep 14 --max-delete 20
+        fi

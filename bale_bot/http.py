@@ -1,0 +1,285 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import ipaddress
+import mimetypes
+import re
+import socket
+import unicodedata
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+
+import aiohttp
+from aiohttp.abc import AbstractResolver
+
+USER_AGENT = "Mozilla/5.0 (compatible; BaleInternetHelper/0.1; +public-content-reader)"
+REDIRECT_CODES = {301, 302, 303, 307, 308}
+MAX_URL_LENGTH = 2048
+
+
+class FetchError(Exception):
+    def __init__(self, message: str, *, code: int | None = None, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.retryable = retryable
+
+
+class PinnedResolver(AbstractResolver):
+    def __init__(self, records: list[dict[str, Any]]) -> None:
+        self.records = records
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET) -> list[dict[str, Any]]:
+        return [
+            {
+                "hostname": host,
+                "host": record["host"],
+                "port": port,
+                "family": record["family"],
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            }
+            for record in self.records
+        ]
+
+    async def close(self) -> None:
+        return None
+
+
+def _public_address(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        address = ipaddress.ip_address(raw.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if not address.is_global:
+        return None
+    return address
+
+
+async def resolve_public(url: str) -> tuple[str, list[dict[str, Any]]]:
+    if not isinstance(url, str) or len(url) > MAX_URL_LENGTH or not url.strip():
+        raise FetchError("نشانی نامعتبر است.")
+    cleaned = url.strip()
+    if any(ord(char) <= 32 or ord(char) == 127 or char.isspace() for char in cleaned):
+        raise FetchError("نشانی شامل کاراکتر غیرمجاز است.")
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() not in {"http", "https"}:
+        raise FetchError("فقط نشانی‌های http و https پشتیبانی می‌شوند.")
+    if parts.username is not None or parts.password is not None:
+        raise FetchError("نشانی دارای نام کاربری یا رمز عبور پذیرفته نیست.")
+    try:
+        raw_port = parts.port
+    except ValueError as exc:
+        raise FetchError("درگاه نشانی نامعتبر است.") from exc
+    port = raw_port if raw_port is not None else (443 if parts.scheme.lower() == "https" else 80)
+    if not 1 <= port <= 65535:
+        raise FetchError("درگاه نشانی نامعتبر است.")
+    host = parts.hostname
+    if not host:
+        raise FetchError("نام میزبان در نشانی وجود ندارد.")
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise FetchError("نام میزبان نامعتبر است.") from exc
+    literal = _public_address(ascii_host)
+    if literal is not None:
+        records = [
+            {
+                "host": str(literal),
+                "family": socket.AF_INET6 if isinstance(literal, ipaddress.IPv6Address) else socket.AF_INET,
+            }
+        ]
+    else:
+        if literal is None and ascii_host.replace(".", "").isdigit():
+            raise FetchError("نشانی شبکه غیرعمومی پذیرفته نیست.")
+        if "." not in ascii_host:
+            raise FetchError("نام میزبان باید یک دامنه اینترنتی عمومی باشد.")
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await asyncio.wait_for(
+                loop.getaddrinfo(ascii_host, port, type=socket.SOCK_STREAM), timeout=8
+            )
+        except (OSError, TimeoutError) as exc:
+            raise FetchError("نام دامنه پیدا نشد.", retryable=True) from exc
+        records = []
+        seen: set[str] = set()
+        for family, _, _, _, sockaddr in infos:
+            raw_ip = str(sockaddr[0])
+            address = _public_address(raw_ip)
+            if address is None:
+                raise FetchError("دسترسی به نشانی‌های شبکه محلی و غیرعمومی مجاز نیست.")
+            if str(address) not in seen:
+                seen.add(str(address))
+                records.append({"host": str(address), "family": family})
+        if not records:
+            raise FetchError("نشانی عمومی برای دامنه پیدا نشد.")
+    host_for_url = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
+    normalized_path = parts.path or "/"
+    netloc = f"{host_for_url}:{port}" if port not in {80, 443} else host_for_url
+    normalized = urlunsplit((parts.scheme.lower(), netloc, normalized_path, parts.query, ""))
+    return normalized, records
+
+
+@asynccontextmanager
+async def open_public(url: str, *, max_redirects: int = 5) -> AsyncIterator[aiohttp.ClientResponse]:
+    current = url
+    for redirect_count in range(max_redirects + 1):
+        normalized, records = await resolve_public(current)
+        connector = aiohttp.TCPConnector(resolver=PinnedResolver(records), force_close=True)
+        session = aiohttp.ClientSession(
+            connector=connector,
+            trust_env=False,
+            timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_connect=15, sock_read=60),
+            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        )
+        response: aiohttp.ClientResponse | None = None
+        try:
+            response = await session.get(normalized, allow_redirects=False)
+            if response.status in REDIRECT_CODES:
+                location = response.headers.get("Location")
+                previous_scheme = urlsplit(normalized).scheme
+                await response.release()
+                await session.close()
+                response = None
+                if not location:
+                    raise FetchError("پاسخ تغییرمسیر نشانی مقصد را مشخص نکرده است.")
+                if redirect_count >= max_redirects:
+                    raise FetchError("تعداد تغییرمسیرها بیش از حد مجاز است.")
+                following = urljoin(normalized, location)
+                if previous_scheme == "https" and urlsplit(following).scheme.lower() == "http":
+                    raise FetchError("تغییرمسیر از HTTPS به HTTP پذیرفته نیست.")
+                current = following
+                continue
+            if response.status < 200 or response.status >= 300:
+                code = response.status
+                retryable = code == 429 or code >= 500
+                raise FetchError(f"سرور مقصد با کد {code} پاسخ داد.", code=code, retryable=retryable)
+            yield response
+            return
+        finally:
+            if response is not None:
+                response.release()
+            await session.close()
+    raise FetchError("تعداد تغییرمسیرها بیش از حد مجاز است.")
+
+
+async def fetch_bytes(url: str, max_bytes: int, *, timeout: float = 30) -> tuple[bytes, str, str]:
+    try:
+        async with asyncio.timeout(timeout):
+            async with open_public(url) as response:
+                return await _read_response(response, max_bytes)
+    except TimeoutError as exc:
+        raise FetchError("مهلت دریافت صفحه به پایان رسید.", retryable=True) from exc
+    except aiohttp.ClientError as exc:
+        raise FetchError("دریافت صفحه با خطای شبکه متوقف شد.", retryable=True) from exc
+
+
+async def _read_response(response: aiohttp.ClientResponse, max_bytes: int) -> tuple[bytes, str, str]:
+    length = response.headers.get("Content-Length")
+    if length and length.isdigit() and int(length) > max_bytes:
+        raise FetchError("حجم پاسخ از سقف مجاز بیشتر است.")
+    data = bytearray()
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        data.extend(chunk)
+        if len(data) > max_bytes:
+            raise FetchError("حجم پاسخ از سقف مجاز بیشتر است.")
+    return bytes(data), response.headers.get("Content-Type", ""), response.url.human_repr()
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadedFile:
+    path: Path
+    filename: str
+    size: int
+    sha256: str
+    content_type: str
+
+
+def safe_filename(raw: str, fallback: str = "download.bin") -> str:
+    name = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join("_" if unicodedata.category(c).startswith("C") else c for c in name)
+    name = name.strip().strip("\"'").rstrip(" .")
+    name = re.sub(r"[<>:\"/\\|?*]", "_", name)
+    if not name or name in {".", ".."}:
+        return fallback
+    stem = name.split(".", 1)[0].upper()
+    if stem in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+        name = f"_{name}"
+    if len(name) > 140:
+        suffix = Path(name).suffix[:16]
+        name = name[: 140 - len(suffix)] + suffix
+    return name
+
+
+def filename_from_disposition(header: str | None, fallback: str) -> str:
+    if not header:
+        return fallback
+    extended = re.search(r"filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)", header)
+    if extended:
+        try:
+            value = unquote(extended.group(1).strip().strip('"'))
+            if value:
+                return safe_filename(value, fallback)
+        except ValueError:
+            pass
+    plain = re.search(r'filename\s*=\s*"((?:\\.|[^"])*)"', header, re.IGNORECASE)
+    if not plain:
+        plain = re.search(r"filename\s*=\s*([^;]+)", header, re.IGNORECASE)
+    if plain:
+        return safe_filename(plain.group(1).strip().strip('"'), fallback)
+    return fallback
+
+
+async def download_public(
+    url: str,
+    directory: Path,
+    *,
+    max_bytes: int,
+    timeout: float = 900,
+    fallback_name: str = "download.bin",
+) -> DownloadedFile:
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        async with asyncio.timeout(timeout):
+            async with open_public(url) as response:
+                disposition = response.headers.get("Content-Disposition")
+                filename = filename_from_disposition(disposition, fallback_name)
+                content_type = response.headers.get("Content-Type", "").lower()
+                if filename == fallback_name and content_type and not Path(fallback_name).suffix:
+                    guessed = mimetypes.guess_extension(content_type.split(";", 1)[0].strip())
+                    if guessed:
+                        filename = safe_filename(f"download{guessed}", fallback_name)
+                path = directory / filename
+                length = response.headers.get("Content-Length")
+                if length and length.isdigit() and int(length) > max_bytes:
+                    raise FetchError("حجم فایل از سقف مجاز بیشتر است.")
+                digest = hashlib.sha256()
+                size = 0
+                try:
+                    with path.open("wb") as output:
+                        async for chunk in response.content.iter_chunked(128 * 1024):
+                            size += len(chunk)
+                            if size > max_bytes:
+                                raise FetchError("حجم فایل از سقف مجاز بیشتر است.")
+                            digest.update(chunk)
+                            output.write(chunk)
+                    if size == 0:
+                        path.unlink(missing_ok=True)
+                        raise FetchError("فایل دریافتی خالی است.")
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+                return DownloadedFile(path, filename, size, digest.hexdigest(), content_type)
+    except TimeoutError as exc:
+        raise FetchError("مهلت دانلود فایل به پایان رسید.", retryable=True) from exc
+    except aiohttp.ClientError as exc:
+        raise FetchError("دانلود فایل با خطای شبکه متوقف شد.", retryable=True) from exc
+    except OSError as exc:
+        raise FetchError("ذخیره فایل دریافتی ممکن نشد.") from exc
