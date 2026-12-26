@@ -253,6 +253,44 @@ async def test_fetch_channel_paginates_orders_and_downloads_media(
     assert any("2" in text for text in progress) and any("4" in text for text in progress)
 
 
+async def test_fetch_channel_takes_newest_posts_from_ascending_dom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = page_html(
+        posts=tuple(post_html("daya_finance", i, text=f"message {i}") for i in range(1, 21))
+    )
+    pages = FakePages({"https://t.me/s/daya_finance": page})
+    install(monkeypatch, pages)
+    service = TelegramWebService(max_messages=25)
+    feed = await service.fetch_channel("https://t.me/daya_finance", 10, tmp_path / "tg")
+    assert [m.message_id for m in feed.messages] == list(range(11, 21))
+    assert [m.text for m in feed.messages] == [f"message {i}" for i in range(11, 21)]
+    assert len(pages.calls) == 1
+
+
+async def test_fetch_channel_newest_posts_span_ascending_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page1 = page_html(
+        posts=tuple(post_html("daya_finance", i, text=f"message {i}") for i in range(11, 21)),
+        more=11,
+    )
+    page2 = page_html(
+        posts=tuple(post_html("daya_finance", i, text=f"message {i}") for i in range(1, 11)),
+        more=1,
+    )
+    pages = FakePages(
+        {
+            "https://t.me/s/daya_finance": page1,
+            "https://t.me/s/daya_finance?before=11": page2,
+        }
+    )
+    install(monkeypatch, pages)
+    service = TelegramWebService(max_messages=25)
+    feed = await service.fetch_channel("https://t.me/daya_finance", 13, tmp_path / "tg")
+    assert [m.message_id for m in feed.messages] == list(range(8, 21))
+
+
 async def test_fetch_channel_media_types_and_notes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     page = page_html(
         posts=(

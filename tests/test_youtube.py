@@ -9,6 +9,13 @@ from typing import Any
 import pytest
 
 from bale_bot.services import youtube
+from bale_bot.services.invidious import (
+    InvidiousRejected,
+    InvidiousStream,
+    InvidiousTooLarge,
+    InvidiousUnavailable,
+    InvidiousVideo,
+)
 from bale_bot.services.youtube import (
     DownloadedVideo,
     SearchItem,
@@ -453,3 +460,455 @@ async def test_download_process_failures(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(youtube.asyncio, "create_subprocess_exec", fake_exec_ambiguous)
     with pytest.raises(YouTubeError):
         await service._download_process(["yt-dlp"], tmp_path, None)
+
+
+class FakeInvidious:
+    def __init__(
+        self,
+        videos: list[Any] | None = None,
+        *,
+        data: bytes = b"x" * 40,
+        stream_chunks: dict[str, list[bytes]] | None = None,
+        download_errors: dict[str, Exception] | None = None,
+        delay: float = 0.0,
+    ) -> None:
+        self.videos = list(videos or [])
+        self.data = data
+        self.stream_chunks = stream_chunks or {}
+        self.download_errors = download_errors or {}
+        self.delay = delay
+        self.fetch_calls: list[tuple[str, set[str]]] = []
+        self.download_calls: list[tuple[Any, Path, int]] = []
+
+    async def fetch_video(self, video_id: str, *, exclude: Any = ()) -> Any:
+        self.fetch_calls.append((video_id, set(exclude)))
+        if not self.videos:
+            raise InvidiousUnavailable("no candidates left")
+        item = self.videos.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def download_stream(self, stream: Any, destination: Path, *, max_bytes: int, on_chunk: Any = None) -> int:
+        self.download_calls.append((stream, destination, max_bytes))
+        error = self.download_errors.get(stream.url)
+        if error is not None:
+            raise error
+        if self.delay:
+            destination.write_bytes(b"partial")
+            await asyncio.sleep(self.delay)
+        chunks = self.stream_chunks.get(stream.url, [self.data])
+        written = 0
+        with destination.open("wb") as handle:
+            for chunk in chunks:
+                written += len(chunk)
+                handle.write(chunk)
+                if on_chunk is not None:
+                    await on_chunk(written, stream.content_length)
+        return written
+
+
+def inv_stream(
+    itag: int,
+    *,
+    kind: str = "muxed",
+    mime: str = "video/mp4",
+    height: int | None = 360,
+    bitrate: int = 500,
+    content_length: int | None = None,
+    url: str | None = None,
+) -> Any:
+    return InvidiousStream(
+        url=url or f"https://inv.example/videoplayback?itag={itag}",
+        mime=mime,
+        kind=kind,
+        height=height,
+        bitrate=bitrate,
+        itag=itag,
+        content_length=content_length,
+    )
+
+
+def inv_video(
+    *,
+    instance: str = "https://inv.example",
+    title: str = "Inv Title",
+    duration: int = 61,
+    muxed: tuple[Any, ...] = (),
+    video: tuple[Any, ...] = (),
+    audio: tuple[Any, ...] = (),
+) -> Any:
+    return InvidiousVideo(
+        instance=instance,
+        video_id="dQw4w9WgXcQ",
+        title=title,
+        duration=duration,
+        uploader="Author",
+        muxed=muxed,
+        video=video,
+        audio=audio,
+    )
+
+
+def install_fake_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[dict[str, Any]],
+    *,
+    output_bytes: bytes = b"m" * 30,
+    fail: bool = False,
+) -> None:
+    async def fake_ffmpeg(args: list[str], *, timeout: float) -> None:
+        calls.append({"args": args, "timeout": timeout})
+        if fail:
+            Path(args[-1]).write_bytes(b"broken")
+            raise YouTubeError("پردازش نهایی ویدیو با FFmpeg ناموفق بود.", retryable=True)
+        Path(args[-1]).write_bytes(output_bytes)
+
+    monkeypatch.setattr(youtube, "_run_ffmpeg", fake_ffmpeg)
+
+
+async def test_inspect_blocked_falls_back_to_invidious(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    service = YouTubeService(max_duration=120)
+    captured: dict[str, Any] = {}
+
+    async def blocked(args: list[str], *, timeout: float, cwd: Path | None = None) -> SimpleNamespace:
+        captured["args"] = args
+        return result(returncode=1, stderr="ERROR: Sign in to confirm you're not a bot")
+
+    monkeypatch.setattr(service, "_run_capture", blocked)
+    fake = FakeInvidious([inv_video(title="Inv Video", duration=61, muxed=(inv_stream(18),))])
+    service._invidious = fake  # type: ignore[assignment]
+    info = await service.inspect("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt")
+    assert info == VideoInfo(
+        video_id="dQw4w9WgXcQ",
+        title="Inv Video",
+        duration=61,
+        uploader="Author",
+        webpage_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    )
+    assert "dQw4w9WgXcQ" in service._invidious_ready
+    assert fake.fetch_calls == [("dQw4w9WgXcQ", set())]
+    assert "--skip-download" in captured["args"]
+
+
+async def test_inspect_invidious_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    async def blocked(args: list[str], *, timeout: float, cwd: Path | None = None) -> SimpleNamespace:
+        return result(returncode=1, stderr="ERROR: Sign in to confirm you're not a bot")
+
+    service = YouTubeService(max_duration=120)
+    monkeypatch.setattr(service, "_run_capture", blocked)
+    service._invidious = FakeInvidious([inv_video(duration=121, muxed=(inv_stream(18),))])  # type: ignore[assignment]
+    with pytest.raises(YouTubeError) as exc:
+        await service.inspect("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt")
+    assert "مدت" in exc.value.message and exc.value.retryable is False
+    assert "dQw4w9WgXcQ" not in service._invidious_ready
+
+    service = YouTubeService(max_duration=120)
+    monkeypatch.setattr(service, "_run_capture", blocked)
+    service._invidious = FakeInvidious([InvidiousUnavailable("down")])  # type: ignore[assignment]
+    with pytest.raises(YouTubeError) as exc2:
+        await service.inspect("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt")
+    assert "مقابله با ربات" in exc2.value.message and exc2.value.retryable is True
+    assert "dQw4w9WgXcQ" not in service._invidious_ready
+
+    service = YouTubeService(max_duration=120)
+    monkeypatch.setattr(service, "_run_capture", blocked)
+    service._invidious = FakeInvidious([InvidiousRejected("پخش زنده و ویدیوی در حال پخش پشتیبانی نمی‌شود.")])  # type: ignore[assignment]
+    with pytest.raises(YouTubeError) as exc3:
+        await service.inspect("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt")
+    assert "پخش زنده" in exc3.value.message and exc3.value.retryable is False
+    assert "dQw4w9WgXcQ" not in service._invidious_ready
+
+
+async def test_download_blocked_inspect_merges_adaptive_streams_and_reports_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = YouTubeService(max_duration=120, max_bytes=10_000, download_timeout=30)
+
+    async def blocked(args: list[str], *, timeout: float, cwd: Path | None = None) -> SimpleNamespace:
+        return result(returncode=1, stderr="ERROR: Sign in to confirm you're not a bot")
+
+    monkeypatch.setattr(service, "_run_capture", blocked)
+
+    async def must_not_use_ytdlp(args: list[str], directory: Path, progress: Any) -> Path:
+        raise AssertionError("yt-dlp download should be skipped when inspect fell back")
+
+    monkeypatch.setattr(service, "_download_process", must_not_use_ytdlp)
+    video_stream = inv_stream(
+        135,
+        kind="video",
+        mime='video/mp4; codecs="avc1.4d401f"',
+        height=480,
+        bitrate=500,
+        content_length=60,
+        url="https://inv.example/video",
+    )
+    audio_stream = inv_stream(
+        140,
+        kind="audio",
+        mime='audio/mp4; codecs="mp4a.40.2"',
+        height=None,
+        bitrate=128,
+        content_length=40,
+        url="https://inv.example/audio",
+    )
+    video = inv_video(title="Inv: Video?", duration=61, video=(video_stream,), audio=(audio_stream,))
+    fake = FakeInvidious(
+        [video, video],
+        stream_chunks={
+            video_stream.url: [b"v" * 30, b"v" * 30],
+            audio_stream.url: [b"a" * 20, b"a" * 20],
+        },
+    )
+    service._invidious = fake  # type: ignore[assignment]
+    ffmpeg_calls: list[dict[str, Any]] = []
+    install_fake_ffmpeg(monkeypatch, ffmpeg_calls, output_bytes=b"m" * 30)
+    progress_messages: list[str] = []
+
+    async def progress(text: str) -> None:
+        progress_messages.append(text)
+
+    directory = tmp_path / "yt"
+    downloaded = await service.download(
+        "https://youtu.be/dQw4w9WgXcQ", directory, kind="video", quality="480", progress=progress
+    )
+    expected = directory / "Inv Video [dQw4w9WgXcQ].mp4"
+    assert downloaded == DownloadedVideo(path=expected, title="Inv: Video?", size=30, kind="video")
+    assert expected.read_bytes() == b"m" * 30
+    assert progress_messages == [
+        "دانلود از یوتیوب: 30٪",
+        "دانلود از یوتیوب: 60٪",
+        "دانلود از یوتیوب: 80٪",
+        "دانلود از یوتیوب: 100٪",
+    ]
+    assert len(ffmpeg_calls) == 1
+    args = ffmpeg_calls[0]["args"]
+    assert args[0] == "-i" and args[2] == "-i"
+    assert args[1].endswith(".mp4.part") and args[3].endswith(".m4a.part")
+    assert args[4:10] == ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"]
+    assert "-movflags" in args and "+faststart" in args and args[-1] == str(expected)
+    assert [name for name in (entry.name for entry in directory.iterdir()) if name.startswith(".invidious-")] == []
+    assert len(fake.fetch_calls) == 2
+    assert fake.fetch_calls[1] == ("dQw4w9WgXcQ", set())
+    assert [call[2] for call in fake.download_calls] == [10_000, 9_940]
+    assert "dQw4w9WgXcQ" not in service._invidious_ready
+
+
+async def test_download_ytdlp_blocked_falls_back_and_cleans_partial_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = YouTubeService(max_bytes=10_000)
+    info = VideoInfo("dQw4w9WgXcQ", "Title", 10, "Up", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def fake_inspect(url: str, directory: Path) -> VideoInfo:
+        return info
+
+    async def blocked_download(args: list[str], directory: Path, progress: Any) -> Path:
+        (directory / "Title [dQw4w9WgXcQ].mp4.part").write_bytes(b"partial")
+        (directory / "fragment.tmp").write_bytes(b"frag")
+        raise _human_failure("ERROR: Sign in to confirm you're not a bot")
+
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    monkeypatch.setattr(service, "_download_process", blocked_download)
+    stream = inv_stream(18, content_length=70, url="https://inv.example/mux")
+    video = inv_video(title="Title", duration=10, muxed=(stream,))
+    fake = FakeInvidious([video], data=b"m" * 70)
+    service._invidious = fake  # type: ignore[assignment]
+    ffmpeg_calls: list[dict[str, Any]] = []
+    install_fake_ffmpeg(monkeypatch, ffmpeg_calls)
+    directory = tmp_path / "yt"
+    directory.mkdir(parents=True)
+
+    downloaded = await service.download("https://youtu.be/dQw4w9WgXcQ", directory, kind="video", quality="480")
+    expected = directory / "Title [dQw4w9WgXcQ].mp4"
+    assert downloaded == DownloadedVideo(path=expected, title="Title", size=70, kind="video")
+    assert expected.read_bytes() == b"m" * 70
+    assert ffmpeg_calls == []
+    assert not (directory / "Title [dQw4w9WgXcQ].mp4.part").exists()
+    assert not (directory / "fragment.tmp").exists()
+    assert [name for name in (entry.name for entry in directory.iterdir()) if name.startswith(".invidious-")] == []
+    assert fake.fetch_calls == [("dQw4w9WgXcQ", set())]
+    assert len(fake.download_calls) == 1
+
+
+async def test_download_invidious_retries_next_instance_on_stream_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = YouTubeService(download_timeout=30)
+    info = VideoInfo("dQw4w9WgXcQ", "Title", 10, "Up", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def fake_inspect(url: str, directory: Path) -> VideoInfo:
+        return info
+
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    stream_a = inv_stream(18, content_length=60, url="https://a.example/videoplayback?itag=18")
+    stream_b = inv_stream(18, content_length=60, url="https://b.example/videoplayback?itag=18")
+    video_a = inv_video(instance="https://a.example", title="Title", duration=10, muxed=(stream_a,))
+    video_b = inv_video(instance="https://b.example", title="Title", duration=10, muxed=(stream_b,))
+    fake = FakeInvidious(
+        [video_a, video_b],
+        stream_chunks={stream_b.url: [b"b" * 60]},
+        download_errors={stream_a.url: InvidiousUnavailable("stream HTTP 403")},
+    )
+    service._invidious = fake  # type: ignore[assignment]
+    directory = tmp_path / "yt"
+
+    downloaded = await service.download("https://youtu.be/dQw4w9WgXcQ", directory, kind="video", quality="480")
+    assert downloaded.path == directory / "Title [dQw4w9WgXcQ].mp4"
+    assert downloaded.path.read_bytes() == b"b" * 60
+    assert fake.fetch_calls == [("dQw4w9WgXcQ", set()), ("dQw4w9WgXcQ", {"https://a.example"})]
+    assert [call[0].url for call in fake.download_calls] == [stream_a.url, stream_b.url]
+    leftovers = [entry.name for entry in directory.iterdir() if entry.name.startswith(".invidious-")]
+    assert leftovers == []
+
+
+async def test_download_invidious_unavailable_after_all_instances_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = YouTubeService(download_timeout=30)
+    info = VideoInfo("dQw4w9WgXcQ", "Title", 10, "Up", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def fake_inspect(url: str, directory: Path) -> VideoInfo:
+        return info
+
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    stream = inv_stream(18, content_length=60, url="https://a.example/videoplayback?itag=18")
+    video = inv_video(instance="https://a.example", muxed=(stream,))
+    fake = FakeInvidious([video], download_errors={stream.url: InvidiousUnavailable("stream failed")})
+    service._invidious = fake  # type: ignore[assignment]
+    with pytest.raises(YouTubeError) as exc:
+        await service.download("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt", kind="video", quality="480")
+    assert exc.value.message == youtube.INVIDIOUS_UNAVAILABLE_MESSAGE
+    assert exc.value.retryable is True
+    assert fake.fetch_calls == [("dQw4w9WgXcQ", set()), ("dQw4w9WgXcQ", {"https://a.example"})]
+
+
+async def test_download_invidious_size_limits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    info = VideoInfo("dQw4w9WgXcQ", "Title", 10, "Up", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def fake_inspect(url: str, directory: Path) -> VideoInfo:
+        return info
+
+    service = YouTubeService(max_bytes=100, download_timeout=30)
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    big = inv_stream(18, content_length=200, url="https://inv.example/big")
+    fake = FakeInvidious([inv_video(muxed=(big,))])
+    service._invidious = fake  # type: ignore[assignment]
+    with pytest.raises(YouTubeError) as exc:
+        await service.download("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt", kind="video", quality="480")
+    assert "حجم" in exc.value.message and exc.value.retryable is False
+    assert fake.download_calls == []
+
+    service = YouTubeService(max_bytes=100, download_timeout=30)
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    unknown = inv_stream(18, content_length=None, url="https://inv.example/unknown")
+    fake = FakeInvidious([inv_video(muxed=(unknown,))], download_errors={unknown.url: InvidiousTooLarge()})
+    service._invidious = fake  # type: ignore[assignment]
+    with pytest.raises(YouTubeError) as exc2:
+        await service.download("https://youtu.be/dQw4w9WgXcQ", tmp_path / "yt", kind="video", quality="480")
+    assert "حجم" in exc2.value.message and exc2.value.retryable is False
+
+
+async def test_download_invidious_audio_extracts_mp3_and_handles_ffmpeg_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    info = VideoInfo("dQw4w9WgXcQ", "Title", 10, "Up", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def fake_inspect(url: str, directory: Path) -> VideoInfo:
+        return info
+
+    service = YouTubeService(download_timeout=30)
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    audio = inv_stream(
+        140,
+        kind="audio",
+        mime='audio/mp4; codecs="mp4a.40.2"',
+        height=None,
+        bitrate=128000,
+        content_length=40,
+        url="https://inv.example/audio",
+    )
+    video = inv_video(audio=(audio,))
+    service._invidious = FakeInvidious([video], data=b"a" * 40)  # type: ignore[assignment]
+    ffmpeg_calls: list[dict[str, Any]] = []
+    install_fake_ffmpeg(monkeypatch, ffmpeg_calls, output_bytes=b"p" * 12)
+    directory = tmp_path / "yt"
+    downloaded = await service.download("https://youtu.be/dQw4w9WgXcQ", directory, kind="audio", quality="ignored")
+    expected = directory / "Title [dQw4w9WgXcQ].mp3"
+    assert downloaded == DownloadedVideo(path=expected, title="Title", size=12, kind="audio")
+    assert expected.read_bytes() == b"p" * 12
+    args = ffmpeg_calls[0]["args"]
+    assert args[0] == "-i"
+    assert args[1].endswith(".m4a.part")
+    assert args[2:7] == ["-vn", "-c:a", "libmp3lame", "-q:a", "0"]
+    assert args[-1] == str(expected)
+
+    service = YouTubeService(download_timeout=30)
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    video_stream = inv_stream(
+        135,
+        kind="video",
+        mime='video/mp4; codecs="avc1"',
+        height=480,
+        bitrate=500,
+        content_length=60,
+        url="https://inv.example/video2",
+    )
+    audio2 = inv_stream(
+        140,
+        kind="audio",
+        mime='audio/mp4; codecs="mp4a.40.2"',
+        height=None,
+        bitrate=128,
+        content_length=40,
+        url="https://inv.example/audio2",
+    )
+    service._invidious = FakeInvidious(  # type: ignore[assignment]
+        [inv_video(video=(video_stream,), audio=(audio2,))],
+        data=b"x" * 100,
+    )
+    failing_calls: list[dict[str, Any]] = []
+    install_fake_ffmpeg(monkeypatch, failing_calls, fail=True)
+    directory2 = tmp_path / "yt-fail"
+    with pytest.raises(YouTubeError) as exc:
+        await service.download("https://youtu.be/dQw4w9WgXcQ", directory2, kind="video", quality="480")
+    assert "FFmpeg" in exc.value.message
+    assert list(directory2.iterdir()) == []
+
+
+async def test_download_invidious_timeout_cleans_temp_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    info = VideoInfo("dQw4w9WgXcQ", "Title", 10, "Up", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def fake_inspect(url: str, directory: Path) -> VideoInfo:
+        return info
+
+    service = YouTubeService(download_timeout=0.05)
+    monkeypatch.setattr(service, "inspect", fake_inspect)
+    service._invidious_ready.add("dQw4w9WgXcQ")
+    stream = inv_stream(18, content_length=None, url="https://inv.example/slow")
+    service._invidious = FakeInvidious([inv_video(muxed=(stream,))], delay=0.5)  # type: ignore[assignment]
+    directory = tmp_path / "yt"
+    with pytest.raises(YouTubeError) as exc:
+        await service.download("https://youtu.be/dQw4w9WgXcQ", directory, kind="video", quality="480")
+    assert "مهلت" in exc.value.message and exc.value.retryable is True
+    assert list(directory.iterdir()) == []
+    assert "dQw4w9WgXcQ" not in service._invidious_ready
+
+
+async def test_human_failure_marks_blocked_and_handles_player_response() -> None:
+    blocked = _human_failure("ERROR: Sign in to confirm you're not a bot")
+    assert blocked.kind == "blocked" and blocked.retryable is True
+    player = _human_failure("ERROR: Failed to extract any player response")
+    assert player.kind == "blocked" and player.retryable is True
+    age = _human_failure("ERROR: Sign in to confirm your age")
+    assert age.kind is None and "سنی" in age.message
+    private = _human_failure("ERROR: Private video")
+    assert private.kind is None

@@ -301,7 +301,7 @@ class TelegramWebService:
                             )
                         title = page.title or username
                     added = 0
-                    for post in page.posts:
+                    for post in sorted(page.posts, key=lambda item: item.message_id, reverse=True):
                         if post.message_id in seen:
                             continue
                         seen.add(post.message_id)

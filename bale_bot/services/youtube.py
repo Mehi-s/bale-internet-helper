@@ -17,18 +17,30 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ..config import ALLOWED_QUALITIES
+from .invidious import (
+    InvidiousClient,
+    InvidiousRejected,
+    InvidiousTooLarge,
+    InvidiousUnavailable,
+    InvidiousVideo,
+    select_download_plan,
+)
 
 log = logging.getLogger(__name__)
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 ALLOWED_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+INVIDIOUS_UNAVAILABLE_MESSAGE = (
+    "مسیر جایگزین یوتیوب در دسترس نیست یا این ویدیو از طریق آن قابل دریافت نیست؛ کمی بعد دوباره تلاش کنید."
+)
 
 
 class YouTubeError(Exception):
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
+    def __init__(self, message: str, *, retryable: bool = False, kind: str | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.retryable = retryable
+        self.kind = kind
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,11 +130,6 @@ def _human_failure(stderr: str, *, timeout: bool = False) -> YouTubeError:
     text = stderr.lower()
     if timeout:
         return YouTubeError("مهلت دریافت از یوتیوب به پایان رسید.", retryable=True)
-    if "sign in to confirm" in text or "not a bot" in text or "failed to bypass" in text:
-        return YouTubeError(
-            "یوتیوب این درخواست را به تأیید ورود یا مقابله با ربات محدود کرده است؛ بعداً تلاش کنید.",
-            retryable=True,
-        )
     if "private video" in text or "video is private" in text:
         return YouTubeError("این ویدیو خصوصی است و قابل دریافت نیست.")
     if "age-restricted" in text or "confirm your age" in text or "inappropriate" in text:
@@ -135,11 +142,68 @@ def _human_failure(stderr: str, *, timeout: bool = False) -> YouTubeError:
         return YouTubeError("FFmpeg روی اجراکننده نصب نیست.")
     if "cookie" in text and ("invalid" in text or "expired" in text or "could not" in text):
         return YouTubeError("کوکی یوتیوب معتبر نیست.")
+    if (
+        "sign in to confirm" in text
+        or "not a bot" in text
+        or "failed to bypass" in text
+        or "failed to extract any player response" in text
+        or "login_required" in text
+    ):
+        return YouTubeError(
+            "یوتیوب این درخواست را به تأیید ورود یا مقابله با ربات محدود کرده است؛ بعداً تلاش کنید.",
+            retryable=True,
+            kind="blocked",
+        )
     if "timed out" in text or "timeout" in text:
         return YouTubeError("ارتباط با یوتیوب با مهلت زمانی قطع شد.", retryable=True)
     if "video unavailable" in text or "has been removed" in text or "this video is unavailable" in text:
         return YouTubeError("این ویدیو در دسترس نیست یا حذف شده است.")
     return YouTubeError("دریافت از یوتیوب ناموفق بود.", retryable=True)
+
+
+def _safe_stem(title: str) -> str:
+    cleaned = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", title)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if len(cleaned) > 100:
+        cleaned = cleaned[:100].rstrip(" .")
+    return cleaned or "ویدیوی یوتیوب"
+
+
+async def _run_ffmpeg(args: list[str], *, timeout: float) -> None:
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            *args,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            **kwargs,
+        )
+    except FileNotFoundError as exc:
+        raise YouTubeError("FFmpeg روی اجراکننده نصب نیست.") from exc
+    try:
+        try:
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except TimeoutError as exc:
+            await _terminate(proc)
+            raise YouTubeError("مهلت پردازش نهایی ویدیو در مسیر جایگزین به پایان رسید.", retryable=True) from exc
+    except BaseException:
+        await _terminate(proc)
+        raise
+    if proc.returncode != 0:
+        lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+        if lines:
+            log.warning("ffmpeg failed rc=%s: %s", proc.returncode, lines[-1][:200])
+        raise YouTubeError("پردازش نهایی ویدیو با FFmpeg ناموفق بود.", retryable=True)
 
 
 async def _terminate(proc: asyncio.subprocess.Process) -> None:
@@ -198,6 +262,8 @@ class YouTubeService:
         self.search_timeout = search_timeout
         self.python_command = tuple(python_command or (sys.executable, "-m", "yt_dlp"))
         self._cookie_file: Path | None = None
+        self._invidious = InvidiousClient(proxy=proxy)
+        self._invidious_ready: set[str] = set()
 
     def _base(self) -> list[str]:
         args = [*self.python_command, "--ignore-config", "--no-color", "--encoding", "utf-8"]
@@ -300,7 +366,19 @@ class YouTubeService:
 
     async def inspect(self, url: str, directory: Path) -> VideoInfo:
         canonical = normalize_video_url(url)
+        video_id = canonical.rsplit("=", 1)[-1]
         directory.mkdir(parents=True, exist_ok=True)
+        try:
+            return await self._inspect_ytdlp(canonical, directory)
+        except YouTubeError as exc:
+            if exc.kind != "blocked":
+                raise
+            log.info("yt-dlp inspect blocked; falling back to Invidious")
+            info, _video = await self._inspect_invidious(video_id, exc)
+            self._invidious_ready.add(video_id)
+            return info
+
+    async def _inspect_ytdlp(self, canonical: str, directory: Path) -> VideoInfo:
         args = [
             *self._base(),
             "--no-playlist",
@@ -344,6 +422,24 @@ class YouTubeService:
             webpage_url=canonical,
         )
 
+    async def _inspect_invidious(self, video_id: str, original: YouTubeError) -> tuple[VideoInfo, InvidiousVideo]:
+        try:
+            video = await self._invidious.fetch_video(video_id)
+        except InvidiousRejected as exc:
+            raise YouTubeError(exc.message) from exc
+        except InvidiousUnavailable as exc:
+            raise original from exc
+        if video.duration > self.max_duration:
+            raise YouTubeError(f"مدت ویدیو بیش از سقف مجاز ({self.max_duration // 60} دقیقه) است.")
+        info = VideoInfo(
+            video_id=video_id,
+            title=video.title or "ویدیوی یوتیوب",
+            duration=video.duration,
+            uploader=video.uploader,
+            webpage_url=f"https://www.youtube.com/watch?v={video_id}",
+        )
+        return info, video
+
     async def download(
         self,
         url: str,
@@ -357,57 +453,255 @@ class YouTubeService:
             raise ValueError("unsupported youtube kind")
         chosen_quality = parse_quality(quality) if kind == "video" else "best"
         canonical = normalize_video_url(url)
+        video_id = canonical.rsplit("=", 1)[-1]
         directory.mkdir(parents=True, exist_ok=True)
         self._prepare_cookies(directory)
         try:
             info = await self.inspect(canonical, directory)
-            args = [
-                *self._base(),
-                "--no-playlist",
-                "--quiet",
-                "--no-simulate",
-                "--newline",
-                "--progress",
-                "--progress-template",
-                "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s",
-                "--print",
-                "after_move:filepath",
-                "--max-filesize",
-                str(self.max_bytes),
-                "--retries",
-                "3",
-                "--fragment-retries",
-                "5",
-                "--socket-timeout",
-                "30",
-                "--js-runtimes",
-                "deno",
-                "--paths",
-                str(directory),
-                "--output",
-                "%(title).120B [%(id)s].%(ext)s",
-            ]
-            if kind == "video":
-                args.extend(
-                    [
-                        "--format",
-                        video_format_selector(chosen_quality),
-                        "--merge-output-format",
-                        "mp4",
-                    ]
+            if video_id in self._invidious_ready:
+                return await self._download_invidious(
+                    video_id, info, directory, kind=kind, quality=chosen_quality, progress=progress
                 )
-            else:
-                args.extend(["--format", "ba/b", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"])
-            args.extend(["--", canonical])
+            try:
+                return await self._download_ytdlp(
+                    canonical, info, directory, kind=kind, quality=chosen_quality, progress=progress
+                )
+            except YouTubeError as exc:
+                if exc.kind != "blocked":
+                    raise
+                log.info("yt-dlp download blocked; falling back to Invidious")
+                return await self._download_invidious(
+                    video_id, info, directory, kind=kind, quality=chosen_quality, progress=progress
+                )
+        finally:
+            self._invidious_ready.discard(video_id)
+            self._clear_cookies()
+
+    async def _download_ytdlp(
+        self,
+        canonical: str,
+        info: VideoInfo,
+        directory: Path,
+        *,
+        kind: str,
+        quality: str,
+        progress: Callable[[str], Awaitable[None]] | None,
+    ) -> DownloadedVideo:
+        existing = {entry.name for entry in directory.iterdir()}
+        args = [
+            *self._base(),
+            "--no-playlist",
+            "--quiet",
+            "--no-simulate",
+            "--newline",
+            "--progress",
+            "--progress-template",
+            "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s",
+            "--print",
+            "after_move:filepath",
+            "--max-filesize",
+            str(self.max_bytes),
+            "--retries",
+            "3",
+            "--fragment-retries",
+            "5",
+            "--socket-timeout",
+            "30",
+            "--js-runtimes",
+            "deno",
+            "--paths",
+            str(directory),
+            "--output",
+            "%(title).120B [%(id)s].%(ext)s",
+        ]
+        if kind == "video":
+            args.extend(
+                [
+                    "--format",
+                    video_format_selector(quality),
+                    "--merge-output-format",
+                    "mp4",
+                ]
+            )
+        else:
+            args.extend(["--format", "ba/b", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"])
+        args.extend(["--", canonical])
+        try:
             final_path = await self._download_process(args, directory, progress)
+        except YouTubeError as exc:
+            if exc.kind == "blocked":
+                for entry in directory.iterdir():
+                    if entry.name in existing or entry.name.startswith(".youtube-cookies"):
+                        continue
+                    with contextlib.suppress(OSError):
+                        if entry.is_file() or entry.is_symlink():
+                            entry.unlink()
+            raise
+        size = final_path.stat().st_size
+        if size <= 0:
+            raise YouTubeError("فایل دریافتی از یوتیوب خالی بود.")
+        if size > self.max_bytes:
+            raise YouTubeError("حجم ویدیو از سقف مجاز بیشتر است.")
+        return DownloadedVideo(path=final_path, title=info.title, size=size, kind=kind)
+
+    async def _download_invidious(
+        self,
+        video_id: str,
+        info: VideoInfo,
+        directory: Path,
+        *,
+        kind: str,
+        quality: str,
+        progress: Callable[[str], Awaitable[None]] | None,
+    ) -> DownloadedVideo:
+        try:
+            async with asyncio.timeout(self.download_timeout):
+                return await self._download_invidious_loop(
+                    video_id, info, directory, kind=kind, quality=quality, progress=progress
+                )
+        except TimeoutError as exc:
+            raise YouTubeError("مهلت دریافت از یوتیوب به پایان رسید.", retryable=True) from exc
+        except InvidiousRejected as exc:
+            raise YouTubeError(exc.message) from exc
+        except InvidiousTooLarge as exc:
+            raise YouTubeError("حجم ویدیو از سقف مجاز بیشتر است.") from exc
+        except InvidiousUnavailable as exc:
+            raise YouTubeError(INVIDIOUS_UNAVAILABLE_MESSAGE, retryable=True) from exc
+
+    async def _download_invidious_loop(
+        self,
+        video_id: str,
+        info: VideoInfo,
+        directory: Path,
+        *,
+        kind: str,
+        quality: str,
+        progress: Callable[[str], Awaitable[None]] | None,
+    ) -> DownloadedVideo:
+        tried: set[str] = set()
+        while True:
+            video = await self._invidious.fetch_video(video_id, exclude=tried)
+            tried.add(video.instance)
+            try:
+                return await self._finalize_invidious(
+                    video, info, directory, kind=kind, quality=quality, progress=progress
+                )
+            except InvidiousUnavailable as exc:
+                log.info("Invidious instance %s download failed: %s", video.instance, exc)
+                continue
+
+    async def _finalize_invidious(
+        self,
+        video: InvidiousVideo,
+        info: VideoInfo,
+        directory: Path,
+        *,
+        kind: str,
+        quality: str,
+        progress: Callable[[str], Awaitable[None]] | None,
+    ) -> DownloadedVideo:
+        plan = select_download_plan(video, kind=kind, quality=quality)
+        streams = plan.streams
+        if all(stream.content_length for stream in streams):
+            estimated = sum(stream.content_length or 0 for stream in streams)
+            if estimated > self.max_bytes:
+                raise YouTubeError("حجم ویدیو از سقف مجاز بیشتر است.")
+        final_path = directory / f"{_safe_stem(info.title)} [{info.video_id}]{plan.output_ext}"
+        temps: list[Path] = []
+        created = False
+        offset = 0
+        last_percent = -10.0
+        last_update = 0.0
+        estimates = [stream.content_length for stream in streams]
+        all_known = bool(streams) and all(estimates)
+        known_total = sum(estimate or 0 for estimate in estimates)
+
+        async def on_chunk(written: int, total: int | None) -> None:
+            nonlocal last_percent, last_update
+            if progress is None:
+                return
+            if all_known and known_total > 0:
+                percent = (offset + written) * 100.0 / known_total
+            elif total:
+                percent = written * 100.0 / total
+            else:
+                return
+            now = time.monotonic()
+            if percent >= last_percent + 5 or now - last_update >= 8:
+                last_percent = percent
+                last_update = now
+                with contextlib.suppress(Exception):
+                    await progress(f"دانلود از یوتیوب: {min(int(percent), 100)}٪")
+
+        try:
+            stream_paths: list[Path] = []
+            for index, stream in enumerate(streams):
+                if stream.kind == "audio" and stream.container == "mp4":
+                    suffix = ".m4a"
+                elif stream.container == "mp4":
+                    suffix = ".mp4"
+                elif stream.container == "webm":
+                    suffix = ".webm"
+                else:
+                    suffix = ".bin"
+                temp = directory / f".invidious-{info.video_id}-{index}{suffix}.part"
+                temps.append(temp)
+                remaining = self.max_bytes - offset
+                if remaining <= 0:
+                    raise YouTubeError("حجم ویدیو از سقف مجاز بیشتر است.")
+                size = await self._invidious.download_stream(
+                    stream, temp, max_bytes=remaining, on_chunk=on_chunk
+                )
+                offset += size
+                stream_paths.append(temp)
+            ffmpeg_timeout = min(max(120.0, float(self.download_timeout)), 1200.0)
+            if plan.mode == "muxed":
+                created = True
+                stream_paths[0].replace(final_path)
+            elif plan.mode == "merge":
+                created = True
+                args = [
+                    "-i",
+                    str(stream_paths[0]),
+                    "-i",
+                    str(stream_paths[1]),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                    "-c",
+                    "copy",
+                ]
+                if final_path.suffix == ".mp4":
+                    args.extend(["-movflags", "+faststart"])
+                args.append(str(final_path))
+                await _run_ffmpeg(args, timeout=ffmpeg_timeout)
+            else:
+                created = True
+                await _run_ffmpeg(
+                    ["-i", str(stream_paths[0]), "-vn", "-c:a", "libmp3lame", "-q:a", "0", str(final_path)],
+                    timeout=ffmpeg_timeout,
+                )
+            if not final_path.is_file():
+                raise YouTubeError("فایل خروجی یوتیوب ساخته نشد.")
             size = final_path.stat().st_size
             if size <= 0:
                 raise YouTubeError("فایل دریافتی از یوتیوب خالی بود.")
             if size > self.max_bytes:
                 raise YouTubeError("حجم ویدیو از سقف مجاز بیشتر است.")
+            if progress is not None and last_percent < 100:
+                with contextlib.suppress(Exception):
+                    await progress("دانلود از یوتیوب: 100٪")
             return DownloadedVideo(path=final_path, title=info.title, size=size, kind=kind)
+        except BaseException:
+            if created:
+                with contextlib.suppress(OSError):
+                    final_path.unlink()
+            raise
         finally:
-            self._clear_cookies()
+            for temp in temps:
+                with contextlib.suppress(OSError):
+                    temp.unlink()
 
     async def _download_process(
         self,

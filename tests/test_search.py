@@ -6,6 +6,7 @@ import pytest
 from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 
 from bale_bot.services.search import (
+    BING_RSS_URL,
     GOOGLE_API_URL,
     SearchError,
     SearchResponse,
@@ -21,6 +22,7 @@ class FakeDDGS:
     instances: list[FakeDDGS] = []
     rows: Any = []
     error: Exception | None = None
+    responses: dict[str, Any] | None = None
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -30,6 +32,13 @@ class FakeDDGS:
 
     def text(self, query: str, **kwargs: Any) -> Any:
         self.calls.append({"query": query, **kwargs})
+        if self.responses is not None:
+            value = self.responses.get(kwargs.get("backend", ""))
+            if isinstance(value, Exception):
+                raise value
+            if value is not None:
+                return value
+            raise DDGSException("blocked")
         if self.error is not None:
             raise self.error
         return self.rows
@@ -43,11 +52,16 @@ def fake_ddgs(monkeypatch: pytest.MonkeyPatch):
     FakeDDGS.instances = []
     FakeDDGS.rows = []
     FakeDDGS.error = None
+    FakeDDGS.responses = None
 
     def factory(**kwargs: Any) -> FakeDDGS:
         return FakeDDGS(**kwargs)
 
     return factory
+
+
+async def _no_bing(self: SearchService, query: str) -> list[SearchResult]:
+    raise SearchError("نتیجه‌ای دریافت نشد یا موتور جستجو از این اجراکننده در دسترس نیست.", retryable=True)
 
 
 def test_clean_query_and_unwrap_url() -> None:
@@ -142,29 +156,73 @@ async def test_google_without_keys_uses_startpage(fake_ddgs: Any) -> None:
         (RuntimeError("boom"), True, "ناموفق"),
     ],
 )
-async def test_ddgs_error_mapping(fake_ddgs: Any, error: Exception, retryable: bool, fragment: str) -> None:
+async def test_ddgs_error_mapping(
+    fake_ddgs: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, retryable: bool, fragment: str
+) -> None:
     FakeDDGS.error = error
     service = SearchService(ddgs_factory=fake_ddgs)
+    monkeypatch.setattr(service, "_bing_rss", lambda query: _no_bing(service, query))
     with pytest.raises(SearchError) as exc:
         await service.duckduckgo("query")
     assert exc.value.retryable is retryable
     assert fragment in exc.value.message
     assert FakeDDGS.instances[0].closed is True
+    assert [client.calls[0]["backend"] for client in FakeDDGS.instances] == ["duckduckgo", "yahoo"]
 
 
-async def test_ddgs_empty_results_is_not_retryable(fake_ddgs: Any) -> None:
+async def test_ddgs_empty_results_is_not_retryable(fake_ddgs: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     FakeDDGS.rows = [{"title": "", "href": "https://example.com/x"}]
     service = SearchService(ddgs_factory=fake_ddgs)
+
+    async def empty_bing(query: str) -> list[SearchResult]:
+        return []
+
+    monkeypatch.setattr(service, "_bing_rss", empty_bing)
     with pytest.raises(SearchError) as exc:
         await service.duckduckgo("query")
     assert exc.value.retryable is False
+    assert "پیدا نشد" in exc.value.message
+
+
+async def test_duckduckgo_falls_back_to_yahoo(fake_ddgs: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeDDGS.responses = {
+        "duckduckgo": DDGSException("blocked"),
+        "yahoo": [{"title": "Yahoo result", "href": "https://example.com/y", "body": "yb"}],
+    }
+    service = SearchService(ddgs_factory=fake_ddgs)
+    monkeypatch.setattr(service, "_bing_rss", lambda query: _no_bing(service, query))
+    response = await service.duckduckgo("  fallback   query ")
+    assert response.engine == "duckduckgo-yahoo"
+    assert response.label == "Yahoo (جایگزین DuckDuckGo)"
+    assert response.results == (
+        SearchResult(title="Yahoo result", url="https://example.com/y", snippet="yb"),
+    )
+    assert [client.calls[0]["backend"] for client in FakeDDGS.instances] == ["duckduckgo", "yahoo"]
+    assert all(client.calls[0]["query"] == "fallback query" for client in FakeDDGS.instances)
+    assert all(client.closed for client in FakeDDGS.instances)
+
+
+async def test_google_falls_back_to_yahoo(fake_ddgs: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeDDGS.responses = {
+        "startpage": DDGSException("blocked"),
+        "yahoo": [{"title": "Y", "href": "https://example.com/y", "body": "b"}],
+    }
+    service = SearchService(ddgs_factory=fake_ddgs)
+    monkeypatch.setattr(service, "_bing_rss", lambda query: _no_bing(service, query))
+    response = await service.google("q")
+    assert response.engine == "google-yahoo"
+    assert response.label == "Yahoo (جایگزین Google)"
+    assert [client.calls[0]["backend"] for client in FakeDDGS.instances] == ["startpage", "yahoo"]
 
 
 class FakeGoogleResponse:
-    def __init__(self, *, status: int = 200, payload: Any = None, error: Exception | None = None) -> None:
+    def __init__(
+        self, *, status: int = 200, payload: Any = None, error: Exception | None = None, body: bytes = b""
+    ) -> None:
         self.status = status
         self.payload = payload
         self.error = error
+        self.body = body
         self.read_called = False
 
     async def __aenter__(self) -> FakeGoogleResponse:
@@ -175,7 +233,9 @@ class FakeGoogleResponse:
 
     async def read(self) -> bytes:
         self.read_called = True
-        return b""
+        if self.error is not None and self.payload is None:
+            raise self.error
+        return self.body
 
     async def json(self, content_type: Any = None) -> Any:
         if self.error is not None:
@@ -195,6 +255,58 @@ class FakeGoogleSession:
 
     async def close(self) -> None:
         self.closed = True
+
+
+async def test_google_falls_back_to_bing_rss(fake_ddgs: Any) -> None:
+    FakeDDGS.error = DDGSException("blocked")
+    rss = b"""<?xml version="1.0" encoding="utf-8" ?>
+    <rss version="2.0"><channel><title>Bing</title>
+    <item><title>First</title><link>https://www.example.com/a</link>
+    <description>Hello &lt;b&gt;world&lt;/b&gt; and more</description></item>
+    <item><title>Second</title><link>https://example.org/b</link><description>Desc</description></item>
+    <item><title>Dup</title><link>https://www.example.com/a</link><description>dup</description></item>
+    </channel></rss>"""
+    response_obj = FakeGoogleResponse(body=rss)
+    session = FakeGoogleSession(response_obj)
+    service = SearchService(
+        ddgs_factory=fake_ddgs,
+        region="ir-fa",
+        max_results=5,
+        session_factory=lambda: session,  # type: ignore[arg-type,return-value]
+    )
+    response = await service.google("  hello   world ")
+    assert response.engine == "google-bing"
+    assert response.label == "Bing (جایگزین Google)"
+    assert response.results == (
+        SearchResult(title="First", url="https://www.example.com/a", snippet="Hello world and more", source="example.com"),
+        SearchResult(title="Second", url="https://example.org/b", snippet="Desc", source="example.org"),
+    )
+    call = session.calls[0]
+    assert call["url"] == BING_RSS_URL
+    assert call["params"] == {"format": "rss", "q": "hello world", "setlang": "fa"}
+    assert call["allow_redirects"] is True
+    assert [client.calls[0]["backend"] for client in FakeDDGS.instances] == ["startpage", "yahoo"]
+
+
+@pytest.mark.parametrize(
+    ("response", "retryable", "fragment"),
+    [
+        (FakeGoogleResponse(status=429), True, "محدود"),
+        (FakeGoogleResponse(status=503), True, "در دسترس نیست"),
+        (FakeGoogleResponse(body=b"<html>not a feed</html>"), True, "ناموفق"),
+        (FakeGoogleResponse(body=b"<rss version='2.0'><channel></channel></rss>"), False, "پیدا نشد"),
+        (FakeGoogleResponse(error=TimeoutError()), True, "مهلت"),
+    ],
+)
+async def test_bing_rss_errors(response: FakeGoogleResponse, retryable: bool, fragment: str) -> None:
+    session = FakeGoogleSession(response)
+    service = SearchService(
+        session_factory=lambda: session,  # type: ignore[arg-type,return-value]
+    )
+    with pytest.raises(SearchError) as exc:
+        await service._bing_rss("query")
+    assert exc.value.retryable is retryable
+    assert fragment in exc.value.message
 
 
 async def test_google_api_success_and_params() -> None:

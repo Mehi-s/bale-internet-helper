@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import aiohttp
+import feedparser
+from bs4 import BeautifulSoup
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 
 GOOGLE_API_URL = "https://www.googleapis.com/customsearch/v1"
+BING_RSS_URL = "https://www.bing.com/search"
+MAX_BING_BYTES = 2_000_000
+EMPTY_RESULTS_MESSAGE = "نتیجه‌ای برای این جستجو پیدا نشد یا موتور جستجو پاسخ معتبری نداد."
 
 
 class SearchError(Exception):
@@ -72,6 +77,13 @@ def _unwrap_url(raw: object) -> str | None:
     return value or None
 
 
+def _strip_html(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = BeautifulSoup(value, "html.parser").get_text(" ", strip=True)
+    return " ".join(text.split())
+
+
 def _normalize_rows(rows: object, *, limit: int) -> list[SearchResult]:
     results: list[SearchResult] = []
     seen: set[str] = set()
@@ -128,13 +140,126 @@ class SearchService:
         if self.google_api_key and self.google_cse_id:
             results = await self._google_api(cleaned)
             return SearchResponse("google", "Google", tuple(results))
-        results = await self._ddgs(cleaned, "startpage")
-        return SearchResponse("google-startpage", "Google (از طریق Startpage)", tuple(results))
+        return await self._chain(
+            cleaned,
+            (
+                ("google-startpage", "Google (از طریق Startpage)", lambda: self._ddgs(cleaned, "startpage")),
+                ("google-yahoo", "Yahoo (جایگزین Google)", lambda: self._ddgs(cleaned, "yahoo")),
+                ("google-bing", "Bing (جایگزین Google)", lambda: self._bing_rss(cleaned)),
+            ),
+        )
 
     async def duckduckgo(self, query: str) -> SearchResponse:
         cleaned = _clean_query(query)
-        results = await self._ddgs(cleaned, "duckduckgo")
-        return SearchResponse("duckduckgo", "DuckDuckGo", tuple(results))
+        return await self._chain(
+            cleaned,
+            (
+                ("duckduckgo", "DuckDuckGo", lambda: self._ddgs(cleaned, "duckduckgo")),
+                ("duckduckgo-yahoo", "Yahoo (جایگزین DuckDuckGo)", lambda: self._ddgs(cleaned, "yahoo")),
+                ("duckduckgo-bing", "Bing (جایگزین DuckDuckGo)", lambda: self._bing_rss(cleaned)),
+            ),
+        )
+
+    async def _chain(
+        self,
+        query: str,
+        attempts: Sequence[tuple[str, str, Callable[[], Awaitable[list[SearchResult]]]]],
+    ) -> SearchResponse:
+        errors: list[SearchError] = []
+        for engine, label, fetch in attempts:
+            try:
+                results = await fetch()
+            except SearchError as exc:
+                errors.append(exc)
+                continue
+            if results:
+                return SearchResponse(engine, label, tuple(results))
+            errors.append(SearchError(EMPTY_RESULTS_MESSAGE))
+        empty = next((exc for exc in errors if exc.message == EMPTY_RESULTS_MESSAGE), None)
+        if empty is not None:
+            raise empty
+        if errors:
+            raise errors[0]
+        raise SearchError("جستجو در موتور جستجو ناموفق بود.", retryable=True)
+
+    async def _bing_rss(self, query: str) -> list[SearchResult]:
+        lang = self.region.split("-")[1] if "-" in self.region else "en"
+        if not lang.isalpha() or len(lang) > 3:
+            lang = "en"
+        params = {"format": "rss", "q": query, "setlang": lang}
+        headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            "Accept": "application/rss+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": f"{lang},en;q=0.7",
+        }
+        if self._session_factory is not None:
+            session = self._session_factory()
+            own = False
+        else:
+            session = aiohttp.ClientSession(
+                trust_env=False,
+                timeout=aiohttp.ClientTimeout(total=self.timeout + 5, connect=10, sock_read=self.timeout),
+            )
+            own = True
+        try:
+            async with asyncio.timeout(self.timeout + 5):
+                async with session.get(
+                    BING_RSS_URL,
+                    params=params,
+                    headers=headers,
+                    allow_redirects=True,
+                ) as response:
+                    if response.status != 200:
+                        await response.read()
+                        if response.status == 429:
+                            raise SearchError(
+                                "موتور جستجو موقتاً درخواست‌ها را محدود کرده است؛ کمی بعد دوباره تلاش کنید.",
+                                retryable=True,
+                            )
+                        raise SearchError(
+                            "نتیجه‌ای دریافت نشد یا موتور جستجو از این اجراکننده در دسترس نیست.",
+                            retryable=True,
+                        )
+                    body = await response.read()
+        except SearchError:
+            raise
+        except (TimeoutError, aiohttp.ClientError, OSError) as exc:
+            if isinstance(exc, TimeoutError):
+                raise SearchError("مهلت جستجو در موتور جستجو به پایان رسید.", retryable=True) from exc
+            raise SearchError(
+                "نتیجه‌ای دریافت نشد یا موتور جستجو از این اجراکننده در دسترس نیست.", retryable=True
+            ) from exc
+        finally:
+            if own:
+                await session.close()
+        if len(body) > MAX_BING_BYTES:
+            raise SearchError("جستجو در موتور جستجو ناموفق بود.", retryable=True)
+        parsed = feedparser.parse(body, resolve_relative_uris=False)
+        entries = getattr(parsed, "entries", None)
+        if not isinstance(entries, list):
+            raise SearchError("جستجو در موتور جستجو ناموفق بود.", retryable=True)
+        if not entries and (not parsed.get("version") or getattr(parsed, "bozo", False)):
+            raise SearchError("جستجو در موتور جستجو ناموفق بود.", retryable=True)
+        rows: list[dict[str, object]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            link = entry.get("link")
+            host = ""
+            if isinstance(link, str):
+                host = (urlsplit(link).hostname or "").lower().removeprefix("www.")
+            rows.append(
+                {
+                    "title": entry.get("title"),
+                    "href": link,
+                    "body": _strip_html(entry.get("summary") or entry.get("description") or ""),
+                    "source": host,
+                }
+            )
+        results = _normalize_rows(rows, limit=self.max_results)
+        if not results:
+            raise SearchError(EMPTY_RESULTS_MESSAGE)
+        return results
 
     async def _ddgs(self, query: str, backend: str) -> list[SearchResult]:
         def run() -> Any:
@@ -168,7 +293,7 @@ class SearchService:
             raise SearchError("جستجو در موتور جستجو ناموفق بود.", retryable=True) from exc
         results = _normalize_rows(rows, limit=self.max_results)
         if not results:
-            raise SearchError("نتیجه‌ای برای این جستجو پیدا نشد یا موتور جستجو پاسخ معتبری نداد.")
+            raise SearchError(EMPTY_RESULTS_MESSAGE)
         return results
 
     async def _google_api(self, query: str) -> list[SearchResult]:
