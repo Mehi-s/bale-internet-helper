@@ -34,6 +34,7 @@ jobs:
           import asyncio, os, re, shutil, time, zipfile
           from pathlib import Path
           from bale_bot.api import BaleAPI, BaleError
+          from bale_bot.delivery import Delivery
 
           TOKEN = os.environ["BALE_BOT_TOKEN"].strip()
           raw = os.environ.get("ALLOWED_USER_IDS", "")
@@ -53,6 +54,24 @@ jobs:
               work.mkdir(parents=True)
               sent = []
 
+              orig_media = api.send_media
+              orig_msg = api.send_message
+
+              async def tracked_media(*args, **kwargs):
+                  res = await orig_media(*args, **kwargs)
+                  if isinstance(res, dict) and isinstance(res.get("message_id"), int):
+                      sent.append(res["message_id"])
+                  return res
+
+              async def tracked_msg(*args, **kwargs):
+                  res = await orig_msg(*args, **kwargs)
+                  if isinstance(res, dict) and isinstance(res.get("message_id"), int):
+                      sent.append(res["message_id"])
+                  return res
+
+              api.send_media = tracked_media
+              api.send_message = tracked_msg
+
               async def attempt(label: str, path: Path) -> None:
                   t0 = time.perf_counter()
                   try:
@@ -66,40 +85,38 @@ jobs:
                       print(f"[DIAG] {label} name={path.name} size={path.stat().st_size} ERROR elapsed={dt:.2f}s type={type(exc).__name__} msg={safe(exc)}", flush=True)
                       return
                   dt = time.perf_counter() - t0
-                  mid = res.get("message_id") if isinstance(res, dict) else None
-                  print(f"[DIAG] {label} name={path.name} size={path.stat().st_size} OK elapsed={dt:.2f}s mid={mid}", flush=True)
-                  if isinstance(mid, int):
-                      sent.append(mid)
+                  print(f"[DIAG] {label} name={path.name} size={path.stat().st_size} OK elapsed={dt:.2f}s", flush=True)
 
-              tiny_txt = work / "diag.txt"
-              tiny_txt.write_bytes(b"hello")
-              await attempt("tiny-txt", tiny_txt)
+              for name in [
+                  "v2rayN-windows-64.zip",
+                  "v2rayN.exe",
+                  "Hiddify-Windows-Setup.exe",
+                  "clash-verge.exe",
+                  "sing-box.exe",
+                  "nekoray.zip",
+                  "VPN.apk",
+                  "Shadowsocks.exe",
+              ]:
+                  p = work / name
+                  if name.endswith(".zip"):
+                      with zipfile.ZipFile(p, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                          bundle.writestr("payload.bin", os.urandom(2048))
+                  else:
+                      p.write_bytes(b"MZ" + os.urandom(2048))
+                  await attempt(f"name-{name}", p)
 
-              tiny_001 = work / "file-9f8e7d6c.zip.001"
-              tiny_001.write_bytes(os.urandom(100_000))
-              await attempt("tiny-zip-001", tiny_001)
-
-              tiny_exe = work / "diag.exe"
-              tiny_exe.write_bytes(b"MZ" + os.urandom(4096))
-              await attempt("tiny-exe", tiny_exe)
-
-              zipped_exe = work / "diag.zip"
-              with zipfile.ZipFile(zipped_exe, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-                  bundle.write(tiny_exe, arcname="diag.exe")
-              await attempt("zip-containing-exe", zipped_exe)
-
-              big_001 = work / "file-9f8e7d6c.zip.001"
-              with big_001.open("wb") as fh:
-                  remaining = 19_000_000
-                  while remaining > 0:
-                      chunk = os.urandom(min(1024 * 1024, remaining))
-                      fh.write(chunk)
-                      remaining -= len(chunk)
-              await attempt("big-19mb-zip-001", big_001)
-
-              big_zip = work / "file-9f8e7d6c.zip"
-              shutil.copyfile(big_001, big_zip)
-              await attempt("big-19mb-zip", big_zip)
+              delivery = Delivery(api, upload_limit=19_000_000, photo_upload_limit=9_500_000)
+              bigzip = work / "bundle.zip"
+              with zipfile.ZipFile(bigzip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as bundle:
+                  bundle.writestr("payload.bin", os.urandom(50_000_000))
+              t0 = time.perf_counter()
+              try:
+                  names = await delivery.send_file(CHAT, bigzip, filename="bundle.zip", caption="تست چندبخشی")
+                  print(f"[DIAG] delivery-split OK elapsed={time.perf_counter()-t0:.2f}s parts={len(names)}", flush=True)
+              except BaleError as exc:
+                  print(f"[DIAG] delivery-split FAIL elapsed={time.perf_counter()-t0:.2f}s code={exc.code} desc={safe(exc.description)}", flush=True)
+              except Exception as exc:
+                  print(f"[DIAG] delivery-split ERROR elapsed={time.perf_counter()-t0:.2f}s type={type(exc).__name__} msg={safe(exc)}", flush=True)
 
               for mid in reversed(sent):
                   try:
