@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import shutil
 import tempfile
@@ -9,8 +10,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from .api import BaleAPI
+from .api import BaleAPI, BaleError
 from .http import safe_filename
+
+log = logging.getLogger(__name__)
 
 MESSAGE_CHUNK = 3800
 CAPTION_LIMIT = 1000
@@ -144,6 +147,10 @@ def _ascii_upload_name(name: str, *, default_stem: str = "file") -> str:
     return f"{cleaned}{tail}"
 
 
+def _is_permission_denied(exc: BaleError) -> bool:
+    return exc.code == 403 or "permission_denied" in exc.description.lower()
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -206,7 +213,13 @@ class Delivery:
         shown = safe_filename(filename or path.name, "file.bin")
         visible = _ascii_upload_name(shown)
         if size <= self.upload_limit:
-            await self._send_upload(chat_id, path, visible, chosen_kind, caption)
+            try:
+                await self._send_upload(chat_id, path, visible, chosen_kind, caption)
+            except BaleError as exc:
+                if not _is_permission_denied(exc):
+                    raise
+                log.warning("Bale denied direct upload (code=%s); retrying as zip", exc.code)
+                return await self._send_zipped_fallback(chat_id, path, shown, caption)
             return [visible]
 
         workdir = Path(tempfile.mkdtemp(prefix=".deliver-", dir=path.parent))
@@ -224,13 +237,19 @@ class Delivery:
                     f"فایل «{safe_text(shown, limit=200)}» ({format_size(size)}) برای ارسال، "
                     "به صورت ZIP آماده شد."
                 )
-                await self._send_upload(
-                    chat_id,
-                    archive,
-                    archive_name,
-                    "document",
-                    caption=note,
-                )
+                try:
+                    await self._send_upload(
+                        chat_id,
+                        archive,
+                        archive_name,
+                        "document",
+                        caption=note,
+                    )
+                except BaleError as exc:
+                    if not _is_permission_denied(exc):
+                        raise
+                    log.warning("Bale denied archive upload (code=%s); retrying as zip", exc.code)
+                    return await self._send_zipped_fallback(chat_id, archive, archive_name, note)
                 return [archive_name]
 
             parts = self._split_archive(archive, workdir, archive_size)
@@ -260,6 +279,37 @@ class Delivery:
             )
             await self.send_text(chat_id, instructions, max_chunks=1)
             return sent_names
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    async def _send_zipped_fallback(
+        self,
+        chat_id: int,
+        source: Path,
+        shown_name: str,
+        caption: str | None,
+    ) -> list[str]:
+        workdir = Path(tempfile.mkdtemp(prefix=".deliver-", dir=source.parent))
+        try:
+            archive, archive_name = self._make_zip(source, shown_name, workdir)
+            note = (
+                f"فایل «{safe_text(shown_name, limit=200)}» چون بله ارسال مستقیم آن را نپذیرفت، "
+                "به صورت ZIP ارسال شد."
+            )
+            base = str(caption).strip() if caption else ""
+            if len(base) > 700:
+                base = base[:699].rstrip() + "…"
+            combined = f"{base}\n{note}" if base else note
+            try:
+                await self._send_upload(chat_id, archive, archive_name, "document", combined)
+            except BaleError as exc:
+                if _is_permission_denied(exc):
+                    raise BaleError(
+                        "بله ارسال این فایل را نپذیرفت؛ ممکن است ارسال این نوع فایل مجاز نباشد.",
+                        code=exc.code,
+                    ) from exc
+                raise
+            return [archive_name]
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

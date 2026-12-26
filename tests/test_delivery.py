@@ -9,8 +9,32 @@ from pathlib import Path
 import pytest
 from conftest import FakeAPI
 
+from bale_bot.api import BaleError
 from bale_bot.delivery import Delivery, format_size, media_kind, safe_text, safe_url, split_text
 from scripts import reassemble
+
+
+class RejectingMediaAPI(FakeAPI):
+    def __init__(self, error: BaleError, rejected: set[str] | None = None) -> None:
+        super().__init__()
+        self.error = error
+        self.rejected = rejected
+        self.attempts: list[str] = []
+
+    async def send_media(
+        self,
+        method: str,
+        chat_id: int,
+        field_name: str,
+        path: Path,
+        *,
+        caption: str | None = None,
+        extra: dict | None = None,
+    ) -> dict:
+        self.attempts.append(path.name)
+        if self.rejected is None or path.name in self.rejected:
+            raise self.error
+        return await super().send_media(method, chat_id, field_name, path, caption=caption, extra=extra)
 
 
 def test_safe_text_neutralizes_markdown_and_controls() -> None:
@@ -147,6 +171,55 @@ async def test_send_file_direct_dispatch_and_alias_cleanup(tmp_path: Path) -> No
     assert api.media[-1].method == "sendDocument"
     assert api.media[-1].field_name == "document"
     assert api.media[-1].caption is None
+
+
+async def test_send_file_permission_denied_retries_as_zip(tmp_path: Path) -> None:
+    api = RejectingMediaAPI(BaleError("Forbidden: permission_denied", code=403), {"tool.exe"})
+    delivery = Delivery(api, upload_limit=1000, photo_upload_limit=500)
+    original = tmp_path / "tool.exe"
+    content = b"MZ" + b"payload" * 10
+    original.write_bytes(content)
+    sent = await delivery.send_file(1, original, filename="tool.exe", caption="cap")
+    assert sent == ["tool.zip"]
+    assert api.attempts == ["tool.exe", "tool.zip"]
+    assert len(api.media) == 1
+    media = api.media[0]
+    assert media.method == "sendDocument"
+    assert media.field_name == "document"
+    assert media.filename == "tool.zip"
+    assert media.caption is not None and "cap" in media.caption and "ZIP" in media.caption
+    with zipfile.ZipFile(io.BytesIO(media.data)) as bundle:
+        assert bundle.namelist() == ["tool.exe"]
+        assert bundle.read("tool.exe") == content
+    assert not list(tmp_path.glob(".deliver-*"))
+    assert not list(tmp_path.glob(".name-*"))
+
+
+async def test_send_file_non_permission_error_is_not_retried(tmp_path: Path) -> None:
+    api = RejectingMediaAPI(BaleError("Bad Request: invalid", code=400))
+    delivery = Delivery(api, upload_limit=1000, photo_upload_limit=500)
+    original = tmp_path / "tool.exe"
+    original.write_bytes(b"MZdata")
+    with pytest.raises(BaleError):
+        await delivery.send_file(1, original)
+    assert api.attempts == ["tool.exe"]
+    assert api.media == []
+    assert not list(tmp_path.glob(".deliver-*"))
+
+
+async def test_send_file_permission_denied_fallback_failure_is_readable(tmp_path: Path) -> None:
+    api = RejectingMediaAPI(BaleError("Forbidden: permission_denied", code=403))
+    delivery = Delivery(api, upload_limit=1000, photo_upload_limit=500)
+    original = tmp_path / "tool.exe"
+    original.write_bytes(b"MZdata")
+    with pytest.raises(BaleError) as exc:
+        await delivery.send_file(1, original)
+    assert exc.value.code == 403
+    assert "بله" in exc.value.description
+    assert api.attempts == ["tool.exe", "tool.zip"]
+    assert api.media == []
+    assert not list(tmp_path.glob(".deliver-*"))
+    assert not list(tmp_path.glob(".name-*"))
 
 
 async def test_send_file_rejects_empty_and_missing(tmp_path: Path) -> None:
