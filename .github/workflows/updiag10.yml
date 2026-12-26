@@ -1,0 +1,64 @@
+name: Inspect Bot State Jobs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -q aiohttp cryptography
+      - name: Restore and print recent jobs
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: |
+          python scripts/restore_state.py --dest data/state.db --workflow run-bot.yml --ref main
+          python - <<'PY'
+          import datetime, json, sqlite3
+          from pathlib import Path
+
+          def iso(ts):
+              if ts is None:
+                  return None
+              return datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc).strftime("%H:%M:%S")
+
+          db = sqlite3.connect(Path("data/state.db"))
+          db.row_factory = sqlite3.Row
+          rows = db.execute(
+              "SELECT id, kind, status, created, started, finished, error, progress, args "
+              "FROM jobs ORDER BY created DESC LIMIT 15"
+          ).fetchall()
+          print("[STATE] jobs:")
+          for row in rows:
+              try:
+                  args = json.loads(row["args"])
+              except Exception:
+                  args = {}
+              print(
+                  f"[STATE] id={row['id']} kind={row['kind']} status={row['status']} "
+                  f"created={iso(row['created'])} started={iso(row['started'])} finished={iso(row['finished'])} "
+                  f"progress={row['progress']!r} error={row['error']!r} "
+                  f"args={json.dumps(args, ensure_ascii=False)}"
+              )
+          meta = db.execute("SELECT key, value FROM meta").fetchall()
+          print("[STATE] meta keys:", [m["key"] for m in meta])
+          PY
