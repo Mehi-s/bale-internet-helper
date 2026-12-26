@@ -129,6 +129,21 @@ def media_kind(path: Path, content_type: str = "") -> str:
     return "document"
 
 
+def _ascii_upload_name(name: str, *, default_stem: str = "file") -> str:
+    # Bale stores percent-encoded multipart filenames literally (_XX), so uploads use plain ASCII.
+    base = Path(name).name
+    match = re.match(r"^(.*?)((?:\.[0-9A-Za-z]{1,8})+)?$", base)
+    stem = match.group(1) if match else base
+    tail = (match.group(2) if match else "") or ""
+    cleaned = re.sub(r"[^0-9A-Za-z]+", "-", stem).strip("-")
+    if not cleaned:
+        digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:8]
+        cleaned = f"{default_stem}-{digest}"
+    if len(cleaned) > 80:
+        cleaned = cleaned[:80].rstrip("-")
+    return f"{cleaned}{tail}"
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -189,9 +204,10 @@ class Delivery:
             raise ValueError("cannot send an empty file")
         chosen_kind = kind or media_kind(path)
         shown = safe_filename(filename or path.name, "file.bin")
+        visible = _ascii_upload_name(shown)
         if size <= self.upload_limit:
-            await self._send_upload(chat_id, path, shown, chosen_kind, caption)
-            return [shown]
+            await self._send_upload(chat_id, path, visible, chosen_kind, caption)
+            return [visible]
 
         workdir = Path(tempfile.mkdtemp(prefix=".deliver-", dir=path.parent))
         try:
@@ -235,6 +251,7 @@ class Delivery:
                 f"نام فایل اصلی: {safe_text(shown, limit=200)}\n"
                 f"نام فایل ZIP پس از پیوستن بخش‌ها: {zip_name}\n"
                 f"SHA-256 فایل ZIP: {archive_digest}\n"
+                "همه بخش‌ها را در یک پوشه ذخیره کنید؛ با 7-Zip یا WinRAR می‌توانید فایل ‎.001.‎ را مستقیم باز کنید.\n"
                 "برای پیوستن و باز کردن بخش‌ها در پوشه دانلودها اجرا کنید:\n"
                 "```\n"
                 f'python scripts/reassemble.py --prefix "{prefix}" --sha256 {archive_digest} '
@@ -291,12 +308,13 @@ class Delivery:
 
     @staticmethod
     def _archive_name(shown_name: str) -> str:
-        base = safe_filename(Path(shown_name).stem, "file")
-        base = base.replace("_", "-")
-        base = re.sub(r"[^0-9A-Za-z\u0600-\u06FF .-]+", "-", base).strip(" .-")
+        base = re.sub(r"[^0-9A-Za-z]+", "-", Path(shown_name).stem).strip("-")
+        if not base:
+            digest = hashlib.sha1(shown_name.encode("utf-8")).hexdigest()[:8]
+            base = f"file-{digest}"
         if len(base) > 80:
-            base = base[:80].rstrip(" .-")
-        return f"{base or 'file'}.zip"
+            base = base[:80].rstrip("-")
+        return f"{base}.zip"
 
     def _make_zip(self, source: Path, shown_name: str, workdir: Path) -> tuple[Path, str]:
         archive_name = self._archive_name(shown_name)

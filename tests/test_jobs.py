@@ -324,7 +324,7 @@ async def test_youtube_video_job_sends_file(env: Env) -> None:
     assert media.method == "sendVideo"
     assert media.field_name == "video"
     assert media.chat_id == 1001
-    assert media.filename == "Video title [dQw4w9WgXcQ].mp4"
+    assert media.filename == "Video-title-dQw4w9WgXcQ.mp4"
     assert "ویدیو: Video ∗title∗" in media.caption
     assert "حجم: 12 بایت" in media.caption
 
@@ -554,7 +554,7 @@ async def test_read_job_sends_excerpt_and_document(env: Env) -> None:
     media = env.api.media[-1]
     assert media.method == "sendDocument"
     assert media.filename.endswith(".txt")
-    assert media.filename == "Page _Title_.txt"
+    assert media.filename == "Page-Title.txt"
     body = media.data.decode("utf-8").replace("\r\n", "\n")
     assert body.startswith("Page *Title*\nhttps://example.com/page\n\n")
     assert "line1\nline2" in body

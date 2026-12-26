@@ -119,7 +119,7 @@ async def test_send_file_direct_dispatch_and_alias_cleanup(tmp_path: Path) -> No
     await delivery.send_file(1, photo, kind="photo", filename="my photo?.jpg", caption="cap *x*")
     assert api.media[-1].method == "sendPhoto"
     assert api.media[-1].field_name == "photo"
-    assert api.media[-1].filename == "my photo_.jpg"
+    assert api.media[-1].filename == "my-photo.jpg"
     assert api.media[-1].data == b"j" * 100
     assert api.media[-1].caption == "cap ∗x∗"
     assert not list(tmp_path.glob(".name-*"))
@@ -243,6 +243,42 @@ async def test_send_file_large_existing_zip_is_split_without_recompression(tmp_p
 
 def test_archive_name_sanitization() -> None:
     assert Delivery._archive_name("my_report?.txt") == "my-report.zip"
-    assert Delivery._archive_name("فایل_گزارش.txt") == "فایل-گزارش.zip"
-    assert Delivery._archive_name("....txt") == "file.zip"
+    persian = f"file-{hashlib.sha1('فایل_گزارش.txt'.encode()).hexdigest()[:8]}.zip"
+    assert Delivery._archive_name("فایل_گزارش.txt") == persian
+    dots = f"file-{hashlib.sha1(b'....txt').hexdigest()[:8]}.zip"
+    assert Delivery._archive_name("....txt") == dots
     assert Delivery._archive_name("x" * 200 + ".txt") == ("x" * 80) + ".zip"
+
+
+async def test_send_file_persian_video_uses_ascii_part_names(tmp_path: Path) -> None:
+    api = FakeAPI()
+    delivery = Delivery(api, upload_limit=1000, photo_upload_limit=500)
+    title = "شُل کن_ترین وسایل دنیا رو امتحان کردیم!!! [OeBkm37F2uI].mp4"
+    original = tmp_path / "video.mp4"
+    content = os.urandom(2500)
+    original.write_bytes(content)
+    sent = await delivery.send_file(1, original, kind="video", filename=title)
+    assert sent == ["OeBkm37F2uI.zip.001", "OeBkm37F2uI.zip.002", "OeBkm37F2uI.zip.003"]
+    assert [m.filename for m in api.media] == sent
+    assert all(m.filename and m.filename.isascii() and " " not in m.filename for m in api.media)
+    archive_bytes = b"".join(m.data for m in api.media)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as bundle:
+        assert bundle.namelist() == [title]
+        assert bundle.read(title) == content
+    instructions = api.texts[-1]
+    assert "OeBkm37F2uI.zip" in instructions
+    assert "7-Zip" in instructions
+    assert 'python scripts/reassemble.py --prefix "OeBkm37F2uI"' in instructions
+
+
+async def test_ascii_upload_name() -> None:
+    from bale_bot.delivery import _ascii_upload_name
+
+    assert _ascii_upload_name("my photo_.jpg") == "my-photo.jpg"
+    assert _ascii_upload_name("Page _Title_.txt") == "Page-Title.txt"
+    assert _ascii_upload_name("شُل کن [OeBkm37F2uI].mp4") == "OeBkm37F2uI.mp4"
+    assert _ascii_upload_name("report.tar.gz") == "report.tar.gz"
+    fallback = _ascii_upload_name("فقط فارسی.pdf")
+    assert fallback.startswith("file-") and fallback.endswith(".pdf")
+    long_name = _ascii_upload_name("a" * 120 + ".zip.001")
+    assert len(long_name) <= 88 and long_name.endswith(".zip.001")
