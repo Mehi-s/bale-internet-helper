@@ -1,0 +1,123 @@
+name: Network Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.x
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -q -r requirements.txt
+      - name: Probe search and YouTube from runner
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+        run: |
+          python - <<'PY'
+          import json, subprocess, sys, time
+          import requests
+          from ddgs import DDGS
+
+          print("=== DDGS backends ===")
+          for backend in ["duckduckgo", "startpage", "brave", "mojeek", "yahoo", "wikipedia", "grokipedia"]:
+              started = time.time()
+              try:
+                  rows = DDGS(timeout=15).text("python programming", region="us-en", safesearch="moderate", max_results=3, backend=backend)
+                  rows = list(rows or [])
+                  print(f"{backend}: OK count={len(rows)} time={time.time()-started:.1f}s first={[r.get('title') for r in rows[:2]]}")
+              except Exception as exc:
+                  print(f"{backend}: FAIL {type(exc).__name__}: {str(exc)[:180]} time={time.time()-started:.1f}s")
+
+          print("=== Raw HTTP search probes ===")
+          ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+          probes = [
+              ("bing-rss", "GET", "https://www.bing.com/search?format=rss&q=python+programming&setlang=en", None),
+              ("bing-html", "GET", "https://www.bing.com/search?q=python+programming&setlang=en", None),
+              ("ddg-html", "POST", "https://html.duckduckgo.com/html/", {"q": "python programming"}),
+              ("ddg-lite", "POST", "https://lite.duckduckgo.com/lite/", {"q": "python programming"}),
+              ("mojeek-html", "GET", "https://www.mojeek.com/search?q=python+programming", None),
+              ("brave-html", "GET", "https://search.brave.com/search?q=python+programming", None),
+              ("yahoo-html", "GET", "https://search.yahoo.com/search?p=python+programming", None),
+              ("ecosia-html", "GET", "https://www.ecosia.org/search?q=python+programming", None),
+              ("google-html", "GET", "https://www.google.com/search?q=python+programming&hl=en", None),
+              ("startpage-html", "GET", "https://www.startpage.com/sp/search?query=python+programming", None),
+              ("marginalia", "GET", "https://search.marginalia.nu/search?query=python+programming", None),
+          ]
+          for name, method, url, data in probes:
+              started = time.time()
+              try:
+                  resp = requests.request(method, url, data=data, headers={"User-Agent": ua}, timeout=20, allow_redirects=True)
+                  body = resp.text
+                  print(f"{name}: HTTP {resp.status_code} len={len(body)} url={resp.url[:100]} time={time.time()-started:.1f}s bing_items={body.count('<item>')} result_links={body.count('result__a')} mojeek={body.count('results-standard')}")
+              except Exception as exc:
+                  print(f"{name}: FAIL {type(exc).__name__}: {str(exc)[:160]} time={time.time()-started:.1f}s")
+
+          print("=== Alternative video API probes ===")
+          alt_urls = [
+              "https://pipedapi.kavin.rocks/streams/jNQXAC9IVRw",
+              "https://pipedapi.adminforge.de/streams/jNQXAC9IVRw",
+              "https://inv.nadeko.net/api/v1/videos/jNQXAC9IVRw",
+              "https://invidious.nerdvpn.de/api/v1/videos/jNQXAC9IVRw",
+              "https://yewtu.be/api/v1/videos/jNQXAC9IVRw",
+          ]
+          for url in alt_urls:
+              started = time.time()
+              try:
+                  resp = requests.get(url, headers={"User-Agent": ua}, timeout=15, allow_redirects=True)
+                  print(f"{url[:55]}: HTTP {resp.status_code} len={len(resp.content)} time={time.time()-started:.1f}s")
+              except Exception as exc:
+                  print(f"{url[:55]}: FAIL {type(exc).__name__}: {str(exc)[:140]}")
+
+          print("=== yt-dlp player clients ===")
+          video = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+          clients = [None, "default", "web", "web_safari", "web_embedded", "tv", "tv_simply", "android_vr", "android", "ios", "mweb"]
+          for client in clients:
+              args = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-color", "--no-warnings", "--skip-download", "--dump-single-json", "--no-playlist", "--js-runtimes", "deno"]
+              if client:
+                  args += ["--extractor-args", f"youtube:player_client={client}"]
+              args += [video]
+              started = time.time()
+              try:
+                  proc = subprocess.run(args, capture_output=True, text=True, timeout=90)
+                  elapsed = time.time() - started
+                  if proc.returncode == 0:
+                      data = json.loads(proc.stdout)
+                      print(f"client={client or 'default'}: OK title={data.get('title')!r} formats={len(data.get('formats') or [])} time={elapsed:.1f}s")
+                  else:
+                      lines = [ln for ln in proc.stderr.splitlines() if ln.strip()]
+                      msg = " | ".join(lines[-3:])[:500]
+                      print(f"client={client or 'default'}: FAIL rc={proc.returncode} time={elapsed:.1f}s msg={msg}")
+              except Exception as exc:
+                  print(f"client={client or 'default'}: EXC {type(exc).__name__}: {str(exc)[:200]}")
+
+          print("=== yt-dlp search ===")
+          for client in [None, "tv", "android_vr", "ios", "web_safari"]:
+              args = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-color", "--no-warnings", "--flat-playlist", "--skip-download", "--dump-single-json", "--playlist-end", "3", "--js-runtimes", "deno"]
+              if client:
+                  args += ["--extractor-args", f"youtube:player_client={client}"]
+              args += ["ytsearch3:python programming"]
+              started = time.time()
+              try:
+                  proc = subprocess.run(args, capture_output=True, text=True, timeout=90)
+                  if proc.returncode == 0:
+                      data = json.loads(proc.stdout)
+                      entries = data.get("entries") or []
+                      print(f"search client={client or 'default'}: OK count={len(entries)} time={time.time()-started:.1f}s")
+                  else:
+                      lines = [ln for ln in proc.stderr.splitlines() if ln.strip()]
+                      print(f"search client={client or 'default'}: FAIL rc={proc.returncode} time={time.time()-started:.1f}s msg={' | '.join(lines[-2:])[:400]}")
+              except Exception as exc:
+                  print(f"search client={client or 'default'}: EXC {type(exc).__name__}: {str(exc)[:180]}")
+          PY
