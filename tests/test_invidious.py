@@ -554,3 +554,68 @@ async def test_client_download_stream_errors(monkeypatch: pytest.MonkeyPatch, tm
     install_session(monkeypatch, lambda url, kwargs: FakeResponse(chunks=[b""]))
     with pytest.raises(InvidiousUnavailable):
         await client.download_stream(stream, tmp_path / "empty.part", max_bytes=100)
+
+
+async def test_client_download_stream_follows_same_site_redirects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stream = InvidiousStream(url=media_url(INSTANCE, 18), mime="video/mp4", kind="muxed", content_length=6)
+    companion = f"{INSTANCE}/companion/videoplayback?itag=18&id={VIDEO_ID}"
+    shard = f"https://shard.inv.example/videoplayback?itag=18&id={VIDEO_ID}"
+
+    def handler(url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        if url == stream.url:
+            return FakeResponse(status=307, headers={"Location": f"/companion/videoplayback?itag=18&id={VIDEO_ID}"}, body=b"<html>moved</html>")
+        if url == companion:
+            return FakeResponse(status=302, headers={"Location": shard}, body=b"")
+        if url == shard:
+            return FakeResponse(chunks=[b"abc", b"def"], headers={"Content-Type": "video/mp4"}, content_length=6)
+        raise AssertionError(f"unexpected url {url}")
+
+    sessions = install_session(monkeypatch, handler)
+    client = InvidiousClient(instances=(INSTANCE,), list_url=None, seed_instances=())
+    target = tmp_path / "stream.part"
+    size = await client.download_stream(stream, target, max_bytes=100)
+    assert size == 6
+    assert target.read_bytes() == b"abcdef"
+    assert [call["url"] for call in sessions[0].calls] == [stream.url, companion, shard]
+    assert all(call["allow_redirects"] is False for call in sessions[0].calls)
+
+
+async def test_client_download_stream_rejects_unsafe_redirects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stream = InvidiousStream(url=media_url(INSTANCE, 18), mime="video/mp4", kind="muxed", content_length=6)
+    client = InvidiousClient(instances=(INSTANCE,), list_url=None, seed_instances=())
+
+    offsite = [
+        "https://evil.example/video",
+        "https://inv.example.evil.com/video",
+        "http://shard.inv.example/video",
+        "https://user@shard.inv.example/video",
+        "https://shard.inv.example:8443/video",
+        "",
+    ]
+    for index, location in enumerate(offsite):
+        headers = {"Location": location} if location else {}
+        install_session(monkeypatch, lambda url, kwargs, h=headers: FakeResponse(status=302, headers=h, body=b""))
+        with pytest.raises(InvidiousUnavailable):
+            await client.download_stream(stream, tmp_path / f"bad-{index}.part", max_bytes=100)
+
+    install_session(
+        monkeypatch,
+        lambda url, kwargs: FakeResponse(status=307, headers={"Location": stream.url}, body=b""),
+    )
+    with pytest.raises(InvidiousUnavailable):
+        await client.download_stream(stream, tmp_path / "loop.part", max_bytes=100)
+
+    hops: list[str] = []
+
+    def chain(url: str, kwargs: dict[str, Any]) -> FakeResponse:
+        hops.append(url)
+        return FakeResponse(status=302, headers={"Location": f"https://shard.inv.example/hop{len(hops)}"}, body=b"")
+
+    install_session(monkeypatch, chain)
+    with pytest.raises(InvidiousUnavailable):
+        await client.download_stream(stream, tmp_path / "chain.part", max_bytes=100)
+    assert len(hops) == invidious.MAX_STREAM_REDIRECTS + 1

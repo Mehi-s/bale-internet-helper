@@ -7,118 +7,85 @@ permissions:
   contents: read
 
 jobs:
-  probe:
+  e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Probe frontend stream endpoints
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+
+      - name: Set up Deno for yt-dlp
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.x
+
+      - name: Ensure FFmpeg and ffprobe
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Install Python dependencies
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -q -r requirements.txt
+
+      - name: Run YouTube fallback end to end
+        shell: bash
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
         run: |
-          python -m pip install --disable-pip-version-check -q requests
           python - <<'PY'
-          import concurrent.futures, re, time
-          import requests
+          import asyncio, subprocess, tempfile, traceback
+          from pathlib import Path
+          from bale_bot.services.youtube import YouTubeService, YouTubeError
 
-          UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-          video_id = "jNQXAC9IVRw"
-          s = requests.Session()
-          s.headers.update({"User-Agent": UA})
-          try:
-              print("egress ip:", s.get("https://api.ipify.org", timeout=15).text.strip())
-          except Exception as exc:
-              print("egress ip FAIL", type(exc).__name__, str(exc)[:120])
+          URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
-          def host_of(u):
-              return re.sub(r"^https?://([^/]+).*", r"\1", u)
-
-          def test_stream(u):
+          async def main():
+              service = YouTubeService()
+              audio_dir = Path(tempfile.mkdtemp(prefix="yt-audio-"))
               try:
-                  h = s.get(u, headers={"Range": "bytes=0-2047"}, timeout=15, stream=True, allow_redirects=True)
-                  chunk = next(h.iter_content(2048), b"") if h.status_code in (200, 206) else b""
-                  h.close()
-                  return f"http={h.status_code} bytes={len(chunk)} final={host_of(h.url)} ct={h.headers.get('Content-Type','')[:22]}"
-              except Exception as exc:
-                  return f"ERR {type(exc).__name__}: {str(exc)[:90]}"
-
-          cands = []
-          try:
-              r = s.get("https://api.invidious.io/instances.json?sort_by=type,users", timeout=20, headers={"Accept": "application/json"})
-              print("invidious list HTTP", r.status_code, "len", len(r.content))
-              for uri, item in r.json():
-                  if not isinstance(item, dict):
-                      continue
-                  if item.get("type") != "https":
-                      continue
-                  base = (uri if str(uri).startswith("http") else "https://" + str(uri)).rstrip("/")
-                  cands.append((base, bool(item.get("api") is True or item.get("api") == "true")))
-          except Exception as exc:
-              print("invidious list FAIL", type(exc).__name__, str(exc)[:160])
-          api_first = [b for b, a in cands if a] + [b for b, a in cands if not a]
-          print("invidious candidates:", len(api_first), "api=true:", [b for b, a in cands if a][:8])
-
-          def probe_inv(base):
-              parts = []
-              for mode in ("local", "direct"):
-                  tag = f"{mode}:"
-                  suffix = "?local=true" if mode == "local" else ""
-                  t0 = time.time()
-                  try:
-                      r = s.get(f"{base}/api/v1/videos/{video_id}{suffix}", timeout=12, allow_redirects=False)
-                      if r.status_code != 200:
-                          parts.append(f"{tag}api HTTP {r.status_code} t={time.time()-t0:.1f}s")
-                          continue
-                      d = r.json()
-                      fs = d.get("formatStreams") or []
-                      af = d.get("adaptiveFormats") or []
-                      muxed = next((x for x in fs if x.get("url")), None)
-                      audio = next((x for x in af if str(x.get("type", "")).startswith("audio") and x.get("url")), None)
-                      parts.append(f"{tag}ok title={str(d.get('title'))[:20]!r} muxed={len(fs)} adaptive={len(af)}")
-                      for label, st in (("mux", muxed), ("aud", audio)):
-                          if not st:
-                              parts.append(f"{tag}{label}=none")
-                              continue
-                          u = st["url"]
-                          parts.append(f"{tag}{label}[u={host_of(u)} itag={st.get('itag')} {test_stream(u)}]")
-                  except Exception as exc:
-                      parts.append(f"{tag}ERR {type(exc).__name__}: {str(exc)[:100]}")
-              return base, " | ".join(parts)
-
-          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-              for base, res in ex.map(probe_inv, api_first[:28]):
-                  print("INV", base, "::", res)
-
-          def probe_piped(item):
-              api = (item.get("api_url") or "").rstrip("/")
-              if not api:
-                  return api, "no api_url"
+                  info = await service.inspect(URL, audio_dir)
+                  print("inspect OK:", repr(info.title), "duration:", info.duration, "invidious_ready:", sorted(service._invidious_ready))
+              except YouTubeError as exc:
+                  print("inspect FAILED:", exc.message, "retryable:", exc.retryable, "kind:", exc.kind)
+                  raise
+              progress_audio = []
+              async def pa(text):
+                  progress_audio.append(text)
               try:
-                  r = s.get(f"{api}/streams/{video_id}", timeout=12, allow_redirects=False)
-                  if r.status_code != 200:
-                      return api, f"HTTP {r.status_code} len={len(r.content)}"
-                  d = r.json()
-                  vs = d.get("videoStreams") or []
-                  pick = next((x for x in vs if x.get("proxyUrl") or x.get("url")), None)
-                  res = f"OK title={str(d.get('title'))[:20]!r} streams={len(vs)}"
-                  if pick:
-                      for k in ("proxyUrl", "url"):
-                          u = pick.get(k)
-                          if u:
-                              res += f" | {k}[{host_of(u)} {test_stream(u)}]"
-                  return api, res
-              except Exception as exc:
-                  return api, f"ERR {type(exc).__name__}: {str(exc)[:110]}"
+                  dl = await service.download(URL, audio_dir, kind="audio", quality="480", progress=pa)
+                  print("audio OK:", dl.path.name, "size:", dl.size, "exists:", dl.path.exists(), "progress:", progress_audio[-2:])
+                  r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration,size", "-of", "default=nw=1", str(dl.path)], capture_output=True, text=True)
+                  print("audio ffprobe:", (r.stdout or r.stderr).strip().replace("\n", " | ")[:300])
+              except YouTubeError as exc:
+                  print("audio FAILED:", exc.message, "retryable:", exc.retryable)
+              video_dir = Path(tempfile.mkdtemp(prefix="yt-video-"))
+              progress_video = []
+              async def pv(text):
+                  progress_video.append(text)
+              try:
+                  dl2 = await service.download(URL, video_dir, kind="video", quality="144", progress=pv)
+                  print("video OK:", dl2.path.name, "size:", dl2.size, "exists:", dl2.path.exists(), "progress:", progress_video[-2:])
+                  r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration,size", "-of", "default=nw=1", str(dl2.path)], capture_output=True, text=True)
+                  print("video ffprobe:", (r.stdout or r.stderr).strip().replace("\n", " | ")[:300])
+              except YouTubeError as exc:
+                  print("video FAILED:", exc.message, "retryable:", exc.retryable)
 
-          piped = []
           try:
-              r = s.get("https://piped-instances.kavin.rocks/", timeout=15)
-              if r.ok:
-                  piped = [i for i in r.json() if isinstance(i, dict) and i.get("api_url") and not i.get("disabled")]
-              print("piped list HTTP", r.status_code, "candidates", len(piped))
-          except Exception as exc:
-              print("piped list FAIL", type(exc).__name__, str(exc)[:140])
-          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-              for api, res in ex.map(probe_piped, piped[:12]):
-                  print("PIPED", api, "::", res)
+              asyncio.run(main())
+          except Exception:
+              traceback.print_exc()
+              raise SystemExit(1)
           PY

@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
@@ -25,7 +25,9 @@ LIST_TIMEOUT = 8.0
 API_TIMEOUT = 10.0
 TOTAL_TIMEOUT = 45.0
 MAX_INSTANCES = 6
+MAX_STREAM_REDIRECTS = 3
 VIDEO_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{11}")
+_HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 
 _RESOLUTION_PATTERN = re.compile(r"^\s*(\d{2,5})x(\d{2,5})\s*$")
 _QUALITY_LABEL_PATTERN = re.compile(r"^\s*(\d{2,5})p", re.IGNORECASE)
@@ -189,6 +191,38 @@ def _validate_stream_url(raw: object, base: str) -> str | None:
     if not parts.path.startswith("/") or parts.fragment:
         return None
     return value
+
+
+def _same_site_host(base_host: str, host: str) -> bool:
+    if not _HOST_PATTERN.fullmatch(host) or "." not in base_host:
+        return False
+    if host == base_host:
+        return True
+    parent = ".".join(base_host.split(".")[-2:])
+    return host.endswith("." + parent)
+
+
+def _validate_stream_redirect(raw: object, *, current_url: str, base_host: str) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    location = raw.strip()
+    if not location or len(location) > 4000 or any(ord(ch) < 32 for ch in location):
+        return None
+    try:
+        target = urljoin(current_url, location)
+        parts = urlsplit(target)
+    except ValueError:
+        return None
+    if len(target) > 4000 or parts.scheme.lower() != "https":
+        return None
+    if parts.username is not None or parts.password is not None or parts.port not in (None, 443):
+        return None
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not _same_site_host(base_host, host):
+        return None
+    if not parts.path.startswith("/") or parts.fragment:
+        return None
+    return target
 
 
 def _format_height(item: Mapping[str, Any]) -> int | None:
@@ -545,36 +579,52 @@ class InvidiousClient:
         max_bytes: int,
         on_chunk: Callable[[int, int | None], Awaitable[None]] | None = None,
     ) -> int:
+        base_host = (urlsplit(stream.url).hostname or "").lower().rstrip(".")
+        if not base_host:
+            raise InvidiousUnavailable("invalid stream url")
+        url = stream.url
+        visited = {url}
         try:
             async with self._session() as session:
-                async with session.get(
-                    stream.url,
-                    headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
-                    allow_redirects=False,
-                    proxy=self.proxy,
-                ) as response:
-                    if response.status not in {200, 206}:
-                        raise InvidiousUnavailable(f"stream HTTP {response.status}")
-                    content_type = (response.headers.get("Content-Type") or "").lower()
-                    if content_type.startswith("text/html") or content_type.startswith("application/json"):
-                        raise InvidiousUnavailable("stream returned non-media content")
-                    total = stream.content_length or response.content_length
-                    if total is not None and total < 0:
-                        total = None
-                    written = 0
-                    with destination.open("wb") as handle:
-                        async for chunk in response.content.iter_chunked(CHUNK_SIZE):
-                            if not chunk:
-                                continue
-                            written += len(chunk)
-                            if written > max_bytes:
-                                raise InvidiousTooLarge()
-                            handle.write(chunk)
-                            if on_chunk is not None:
-                                await on_chunk(written, total)
-                    if written <= 0:
-                        raise InvidiousUnavailable("empty stream")
-                    return written
+                for _ in range(MAX_STREAM_REDIRECTS + 1):
+                    async with session.get(
+                        url,
+                        headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
+                        allow_redirects=False,
+                        proxy=self.proxy,
+                    ) as response:
+                        if response.status in {301, 302, 303, 307, 308}:
+                            location = response.headers.get("Location") or ""
+                            await response.content.read(4096)
+                            target = _validate_stream_redirect(location, current_url=url, base_host=base_host)
+                            if target is None or target in visited:
+                                raise InvidiousUnavailable(f"stream redirect HTTP {response.status}")
+                            visited.add(target)
+                            url = target
+                            continue
+                        if response.status not in {200, 206}:
+                            raise InvidiousUnavailable(f"stream HTTP {response.status}")
+                        content_type = (response.headers.get("Content-Type") or "").lower()
+                        if content_type.startswith("text/html") or content_type.startswith("application/json"):
+                            raise InvidiousUnavailable("stream returned non-media content")
+                        total = stream.content_length or response.content_length
+                        if total is not None and total < 0:
+                            total = None
+                        written = 0
+                        with destination.open("wb") as handle:
+                            async for chunk in response.content.iter_chunked(CHUNK_SIZE):
+                                if not chunk:
+                                    continue
+                                written += len(chunk)
+                                if written > max_bytes:
+                                    raise InvidiousTooLarge()
+                                handle.write(chunk)
+                                if on_chunk is not None:
+                                    await on_chunk(written, total)
+                        if written <= 0:
+                            raise InvidiousUnavailable("empty stream")
+                        return written
+                raise InvidiousUnavailable("too many stream redirects")
         except (InvidiousTooLarge, InvidiousUnavailable):
             raise
         except (aiohttp.ClientError, OSError, ValueError) as exc:
