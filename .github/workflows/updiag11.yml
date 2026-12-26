@@ -22,7 +22,7 @@ jobs:
       - name: Install aiohttp
         shell: bash
         run: python -m pip install --disable-pip-version-check -q aiohttp
-      - name: Probe actual APK delivery variants
+      - name: Test Delivery split against actual APK
         shell: bash
         env:
           PYTHONUTF8: "1"
@@ -31,10 +31,11 @@ jobs:
           ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
         run: |
           python - <<'PY'
-          import asyncio, hashlib, os, re, shutil, time, zipfile
+          import asyncio, hashlib, os, re, shutil, time
           from pathlib import Path
           import aiohttp
           from bale_bot.api import BaleAPI, BaleError
+          from bale_bot.delivery import Delivery
 
           TOKEN = os.environ["BALE_BOT_TOKEN"].strip()
           raw = os.environ.get("ALLOWED_USER_IDS", "")
@@ -67,61 +68,51 @@ jobs:
               sent = []
 
               orig_media = api.send_media
+              orig_msg = api.send_message
 
-              async def tracked_media(*args, **kwargs):
-                  res = await orig_media(*args, **kwargs)
-                  if isinstance(res, dict) and isinstance(res.get("message_id"), int):
-                      sent.append(res["message_id"])
+              async def tracked_media(method, chat_id, field_name, path, *, caption=None, extra=None):
+                  size = path.stat().st_size
+                  name = path.name
+                  t0 = time.perf_counter()
+                  res = await orig_media(method, chat_id, field_name, path, caption=caption, extra=extra)
+                  mid = res.get("message_id") if isinstance(res, dict) else None
+                  print(f"[DIAG] media {method} name={name} size={size} elapsed={time.perf_counter()-t0:.2f}s mid={mid}", flush=True)
+                  if isinstance(mid, int):
+                      sent.append(mid)
+                  return res
+
+              async def tracked_msg(chat_id, text, *, reply_markup=None):
+                  t0 = time.perf_counter()
+                  res = await orig_msg(chat_id, text, reply_markup=reply_markup)
+                  mid = res.get("message_id") if isinstance(res, dict) else None
+                  print(f"[DIAG] msg len={len(text)} elapsed={time.perf_counter()-t0:.2f}s mid={mid}", flush=True)
+                  if isinstance(mid, int):
+                      sent.append(mid)
                   return res
 
               api.send_media = tracked_media
-
-              async def attempt(label: str, path: Path, caption: str | None = None) -> bool:
-                  t0 = time.perf_counter()
-                  try:
-                      await api.send_media("sendDocument", CHAT, "document", path, caption=caption or f"تست تشخیصی: {label}")
-                  except BaleError as exc:
-                      print(f"[DIAG] {label} name={path.name} size={path.stat().st_size} FAIL elapsed={time.perf_counter()-t0:.2f}s code={exc.code} desc={safe(exc.description)}", flush=True)
-                      return False
-                  except Exception as exc:
-                      print(f"[DIAG] {label} name={path.name} size={path.stat().st_size} ERROR elapsed={time.perf_counter()-t0:.2f}s type={type(exc).__name__} msg={safe(exc)}", flush=True)
-                      return False
-                  print(f"[DIAG] {label} name={path.name} size={path.stat().st_size} OK elapsed={time.perf_counter()-t0:.2f}s", flush=True)
-                  return True
+              api.send_message = tracked_msg
 
               original = work / "Arman-VPN-Android-arm64-v8a.apk"
               size = await download(ASSET_URL, original)
               digest = hashlib.sha256(original.read_bytes()).hexdigest()
               print(f"[DIAG] downloaded size={size} sha256={digest[:16]}...", flush=True)
 
-              raw_ok = await attempt("raw-original-name", original)
-              if not raw_ok:
-                  neutral_apk = work / "file-63c1a2b3.apk"
-                  shutil.copyfile(original, neutral_apk)
-                  raw_ok = await attempt("raw-neutral-name", neutral_apk)
-
-              stored = work / "file-63c1a2b3.zip"
-              with zipfile.ZipFile(stored, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as bundle:
-                  bundle.write(original, arcname="Arman-VPN-Android-arm64-v8a.apk")
-              total = stored.stat().st_size
-              part1 = work / "file-63c1a2b3.zip.001"
-              part2 = work / "file-63c1a2b3.zip.002"
-              with stored.open("rb") as src:
-                  piece = src.read(19_000_000)
-                  part1.write_bytes(piece)
-                  part2.write_bytes(src.read())
-              print(f"[DIAG] stored-zip size={total} part1={part1.stat().st_size} part2={part2.stat().st_size}", flush=True)
-
-              p1_ok = await attempt("stored-part1-zip001", part1)
-              await attempt("stored-part2-zip002", part2)
-              if not p1_ok:
-                  part1_bin = work / "file-63c1a2b3-part1.bin"
-                  shutil.copyfile(part1, part1_bin)
-                  await attempt("stored-part1-bin", part1_bin)
-                  outer = work / "file-63c1a2b3-part-001.zip"
-                  with zipfile.ZipFile(outer, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as bundle:
-                      bundle.write(part1, arcname="file-63c1a2b3.zip.001")
-                  await attempt("outer-zip-of-part1", outer)
+              delivery = Delivery(api, upload_limit=19_000_000, photo_upload_limit=9_500_000)
+              t0 = time.perf_counter()
+              try:
+                  names = await delivery.send_file(
+                      CHAT,
+                      original,
+                      kind="document",
+                      filename="Arman-VPN-Android-arm64-v8a.apk",
+                      caption="تست تحویل فایل انتشار",
+                  )
+                  print(f"[DIAG] delivery-ok elapsed={time.perf_counter()-t0:.2f}s parts={names}", flush=True)
+              except BaleError as exc:
+                  print(f"[DIAG] delivery-fail elapsed={time.perf_counter()-t0:.2f}s code={exc.code} desc={safe(exc.description)}", flush=True)
+              except Exception as exc:
+                  print(f"[DIAG] delivery-error elapsed={time.perf_counter()-t0:.2f}s type={type(exc).__name__} msg={safe(exc)}", flush=True)
 
               for mid in reversed(sent):
                   try:

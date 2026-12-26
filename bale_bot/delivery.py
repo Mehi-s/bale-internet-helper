@@ -19,7 +19,6 @@ MESSAGE_CHUNK = 3800
 CAPTION_LIMIT = 1000
 ALREADY_COMPRESSED = {
     ".7z",
-    ".apk",
     ".avi",
     ".bz2",
     ".flac",
@@ -261,7 +260,17 @@ class Delivery:
                     f"نام بخش: {safe_text(part.name)}\n"
                     "همه بخش‌ها را در یک پوشه ذخیره کنید."
                 )
-                await self._send_upload(chat_id, part, part.name, "document", part_caption)
+                try:
+                    await self._send_upload(chat_id, part, part.name, "document", part_caption)
+                except BaleError as exc:
+                    if not _is_permission_denied(exc):
+                        raise
+                    log.warning("Bale denied archive part %s/%s (code=%s)", index, total, exc.code)
+                    raise BaleError(
+                        f"بله ارسال بخش {index} از {total} فایل «{safe_text(shown, limit=120)}» را نپذیرفت؛ "
+                        "ممکن است ارسال این نوع فایل مجاز نباشد.",
+                        code=exc.code,
+                    ) from exc
                 sent_names.append(part.name)
             zip_name = archive_name
             prefix = zip_name.rsplit(".zip", 1)[0]

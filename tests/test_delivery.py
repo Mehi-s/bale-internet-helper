@@ -222,6 +222,50 @@ async def test_send_file_permission_denied_fallback_failure_is_readable(tmp_path
     assert not list(tmp_path.glob(".name-*"))
 
 
+async def test_send_file_apk_fallback_is_deflated(tmp_path: Path) -> None:
+    api = RejectingMediaAPI(BaleError("Forbidden: permission_denied", code=403), {"app.apk"})
+    delivery = Delivery(api, upload_limit=5000, photo_upload_limit=2000)
+    original = tmp_path / "app.apk"
+    content = b"APK" + b"A" * 4000
+    original.write_bytes(content)
+    sent = await delivery.send_file(1, original, filename="app.apk", caption="apk")
+    assert sent == ["app.zip"]
+    assert api.attempts == ["app.apk", "app.zip"]
+    with zipfile.ZipFile(io.BytesIO(api.media[0].data)) as bundle:
+        info = bundle.getinfo("app.apk")
+        assert info.compress_type == zipfile.ZIP_DEFLATED
+        assert bundle.read("app.apk") == content
+
+
+async def test_send_file_large_apk_is_deflated_and_not_split(tmp_path: Path) -> None:
+    api = FakeAPI()
+    delivery = Delivery(api, upload_limit=1000, photo_upload_limit=500)
+    original = tmp_path / "big.apk"
+    original.write_bytes(b"APK" + b"A" * 200_000)
+    sent = await delivery.send_file(1, original)
+    assert sent == ["big.zip"]
+    assert len(api.media) == 1
+    with zipfile.ZipFile(io.BytesIO(api.media[0].data)) as bundle:
+        assert bundle.getinfo("big.apk").compress_type == zipfile.ZIP_DEFLATED
+        assert bundle.read("big.apk") == b"APK" + b"A" * 200_000
+
+
+async def test_send_file_split_part_permission_denied_is_readable(tmp_path: Path) -> None:
+    api = RejectingMediaAPI(BaleError("Forbidden: permission_denied", code=403))
+    delivery = Delivery(api, upload_limit=1000, photo_upload_limit=500)
+    original = tmp_path / "my_report.txt"
+    original.write_bytes(os.urandom(2500))
+    with pytest.raises(BaleError) as exc:
+        await delivery.send_file(1, original)
+    assert exc.value.code == 403
+    assert "بخش 1 از 3" in exc.value.description
+    assert "بله" in exc.value.description
+    assert api.attempts == ["my-report.zip.001"]
+    assert api.media == []
+    assert not list(tmp_path.glob(".deliver-*"))
+    assert not list(tmp_path.glob(".name-*"))
+
+
 async def test_send_file_rejects_empty_and_missing(tmp_path: Path) -> None:
     delivery = Delivery(FakeAPI(), upload_limit=1000, photo_upload_limit=500)
     empty = tmp_path / "empty.txt"
