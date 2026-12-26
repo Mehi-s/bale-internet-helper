@@ -1,0 +1,156 @@
+name: Upload Recovery Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install aiohttp
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -q aiohttp
+      - name: Probe fresh connections, BBR and parallel uploads
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python - <<'PY'
+          import asyncio, json, os, re, subprocess, time
+          from pathlib import Path
+          import aiohttp
+
+          TOKEN = os.environ["BALE_BOT_TOKEN"].strip()
+          SHARD = os.environ["SHARD"]
+          raw_ids = os.environ.get("ALLOWED_USER_IDS", "")
+          ids = [int(x) for x in re.split(r"[\s,;]+", raw_ids.strip()) if x.isdigit()]
+          if not ids:
+              raise SystemExit("no allowed chat id")
+          CHAT = ids[0]
+          BASE = "https://tapi.bale.ai"
+          SIZE = 9_500_000
+          HALF = 4_750_000
+          TIMEOUT = aiohttp.ClientTimeout(total=600, connect=20, sock_read=500)
+
+          def make_session():
+              return aiohttp.ClientSession(trust_env=False, timeout=TIMEOUT)
+
+          def sh(cmd):
+              try:
+                  proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                  return proc.returncode, (proc.stdout + proc.stderr).strip()[:200]
+              except Exception as exc:
+                  return -1, f"{type(exc).__name__}"
+
+          async def delete(session, mid):
+              if mid is None:
+                  return
+              try:
+                  async with session.post(
+                      f"{BASE}/bot{TOKEN}/deleteMessage",
+                      json={"chat_id": CHAT, "message_id": mid},
+                      allow_redirects=False,
+                  ) as response:
+                      await response.read()
+              except Exception as exc:
+                  print(f"[{SHARD}] delete {mid} EXC {type(exc).__name__}", flush=True)
+
+          async def send(session, path, caption):
+              form = aiohttp.FormData()
+              form.add_field("chat_id", str(CHAT))
+              form.add_field("caption", caption)
+              handle = path.open("rb")
+              form.add_field("document", handle, filename=path.name)
+              t0 = time.perf_counter()
+              mid = None
+              try:
+                  async with session.post(f"{BASE}/bot{TOKEN}/sendDocument", data=form, allow_redirects=False) as response:
+                      body = await response.text()
+                      elapsed = time.perf_counter() - t0
+                      try:
+                          parsed = json.loads(body)
+                      except Exception:
+                          parsed = {}
+                      if isinstance(parsed, dict) and parsed.get("ok"):
+                          mid = parsed.get("result", {}).get("message_id")
+                      return elapsed, mid, response.status
+              except Exception as exc:
+                  return time.perf_counter() - t0, None, f"EXC {type(exc).__name__}"
+              finally:
+                  handle.close()
+
+          def make_file(path, size):
+              with path.open("wb") as fh:
+                  remaining = size
+                  while remaining > 0:
+                      chunk = os.urandom(min(1024 * 1024, remaining))
+                      fh.write(chunk)
+                      remaining -= len(chunk)
+
+          async def one(label, path):
+              async with make_session() as session:
+                  dt, mid, st = await send(session, path, f"recover {SHARD} {label}")
+                  print(f"[{SHARD}] {label} status={st} elapsed={dt:.2f}s mid={mid}", flush=True)
+                  await delete(session, mid)
+                  return dt
+
+          async def main():
+              d = Path("/tmp/updiag7") / SHARD
+              d.mkdir(parents=True, exist_ok=True)
+              data = d / f"rec{SHARD}.bin"
+              half = d / f"rec{SHARD}-half.bin"
+              make_file(data, SIZE)
+              make_file(half, HALF)
+
+              async with make_session() as s_egress:
+                  try:
+                      async with s_egress.get("https://api.ipify.org", timeout=aiohttp.ClientTimeout(total=10)) as r:
+                          ip = (await r.text()).strip()[:60]
+                  except Exception as exc:
+                      ip = f"unknown({type(exc).__name__})"
+              print(f"[{SHARD}] egress_ip={ip}", flush=True)
+
+              base_dt = await one("A baseline fresh 9.5MB", data)
+              if base_dt < 8.0:
+                  print(f"[{SHARD}] FAST runner, baseline ok", flush=True)
+                  return
+
+              print(f"[{SHARD}] SLOW runner baseline={base_dt:.2f}s", flush=True)
+              print(f"[{SHARD}] sysctl available before: {sh(['sudo', '-n', 'sysctl', 'net.ipv4.tcp_available_congestion_control'])}", flush=True)
+              print(f"[{SHARD}] sysctl current before: {sh(['sudo', '-n', 'sysctl', 'net.ipv4.tcp_congestion_control'])}", flush=True)
+              print(f"[{SHARD}] modprobe bbr: {sh(['sudo', '-n', 'modprobe', 'tcp_bbr'])}", flush=True)
+              print(f"[{SHARD}] set bbr: {sh(['sudo', '-n', 'sysctl', '-w', 'net.ipv4.tcp_congestion_control=bbr'])}", flush=True)
+              print(f"[{SHARD}] sysctl current after: {sh(['sudo', '-n', 'sysctl', 'net.ipv4.tcp_congestion_control'])}", flush=True)
+
+              await one("B fresh 9.5MB after bbr", data)
+              await one("C fresh 9.5MB after bbr 2", data)
+
+              async with make_session() as session:
+                  t0 = time.perf_counter()
+                  res = await asyncio.gather(
+                      send(session, half, f"recover {SHARD} D1 parallel"),
+                      send(session, half, f"recover {SHARD} D2 parallel"),
+                  )
+                  wall = time.perf_counter() - t0
+                  print(f"[{SHARD}] D parallel 2x4.75MB wall={wall:.2f}s results={[(round(x[0],2), x[2]) for x in res]}", flush=True)
+                  for _, mid, _ in res:
+                      await delete(session, mid)
+
+          asyncio.run(main())
+          PY
