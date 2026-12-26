@@ -299,3 +299,38 @@ async def test_download_public_rejects_large_empty_and_cleans_partial(monkeypatc
     with pytest.raises(FetchError):
         await download_public("https://example.com/empty", directory, max_bytes=10, fallback_name="empty.bin")
     assert not (directory / "empty.bin").exists()
+
+
+async def test_fetch_bytes_forwards_proxy_to_open_public(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def fake_open_public(url: str, *, max_redirects: int = 5, proxy: str | None = None):
+        seen.update({"url": url, "proxy": proxy})
+        response = FakeResponse(chunks=[b"ok"])
+        try:
+            yield response
+        finally:
+            response.release()
+
+    monkeypatch.setattr(http, "open_public", fake_open_public)
+    data, _, _ = await fetch_bytes("https://example.com/", 10, proxy="http://127.0.0.1:8080")
+    assert data == b"ok"
+    assert seen == {"url": "https://example.com/", "proxy": "http://127.0.0.1:8080"}
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "socks5://127.0.0.1:1080",
+        "socks5h://127.0.0.1:1080",
+        "http://proxy.local",
+        "http://proxy.local:8080?x=1",
+        "http://proxy local:8080",
+        "not a url",
+    ],
+)
+async def test_open_public_rejects_invalid_proxy(proxy: str) -> None:
+    with pytest.raises(FetchError):
+        async with http.open_public("https://example.com/", proxy=proxy):
+            pass

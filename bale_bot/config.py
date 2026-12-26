@@ -64,9 +64,9 @@ def validate_fernet_key(value: str) -> str:
 class Config:
     bot_token: str
     allowed_user_ids: frozenset[int]
-    telegram_api_id: int
-    telegram_api_hash: str
-    telegram_session: str
+    telegram_api_id: int | None
+    telegram_api_hash: str | None
+    telegram_session: str | None
     state_key: str
     state_path: Path
     temp_root: Path
@@ -100,18 +100,24 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     allowed = parse_user_ids(_text(env, "ALLOWED_USER_IDS"))
     if not allowed:
         raise ConfigError("ALLOWED_USER_IDS must contain at least one user ID")
-    try:
-        api_id = int(_text(env, "TELEGRAM_API_ID"))
-    except ValueError as exc:
-        raise ConfigError("TELEGRAM_API_ID must be a positive integer") from exc
-    if api_id <= 0:
-        raise ConfigError("TELEGRAM_API_ID must be a positive integer")
+    api_id_text = _text(env, "TELEGRAM_API_ID")
     api_hash = _text(env, "TELEGRAM_API_HASH")
-    if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
-        raise ConfigError("TELEGRAM_API_HASH must be a 32-character hexadecimal secret")
     session = _text(env, "TELEGRAM_SESSION")
-    if len(session) < 100:
-        raise ConfigError("TELEGRAM_SESSION is missing; create one locally with scripts/create_telegram_session.py")
+    api_id: int | None = None
+    if api_id_text or api_hash or session:
+        try:
+            api_id = int(api_id_text)
+        except ValueError as exc:
+            raise ConfigError("TELEGRAM_API_ID must be a positive integer") from exc
+        if api_id <= 0:
+            raise ConfigError("TELEGRAM_API_ID must be a positive integer")
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
+            raise ConfigError("TELEGRAM_API_HASH must be a 32-character hexadecimal secret")
+        if len(session) < 100:
+            raise ConfigError("TELEGRAM_SESSION is missing; create one locally with scripts/create_telegram_session.py")
+    else:
+        api_hash = ""
+        session = ""
     key = validate_fernet_key(_text(env, "STATE_ENCRYPTION_KEY"))
     for name in ("TELEGRAM_PROXY", "YOUTUBE_PROXY"):
         value = _text(env, name)
@@ -131,8 +137,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         bot_token=token,
         allowed_user_ids=allowed,
         telegram_api_id=api_id,
-        telegram_api_hash=api_hash,
-        telegram_session=session,
+        telegram_api_hash=api_hash or None,
+        telegram_session=session or None,
         state_key=key,
         state_path=state_dir / "state.db",
         temp_root=temp_root,

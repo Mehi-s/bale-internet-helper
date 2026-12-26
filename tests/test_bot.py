@@ -35,6 +35,7 @@ from bale_bot.services.reader import ReaderService
 from bale_bot.services.rss import RSSService
 from bale_bot.services.search import SearchService
 from bale_bot.services.telegram import TelegramAuthError, TelegramError, TelegramService
+from bale_bot.services.telegram_web import TelegramWebService
 from bale_bot.services.wiki import WikiService
 from bale_bot.services.youtube import YouTubeService
 from bale_bot.state import State
@@ -214,6 +215,27 @@ def test_build_services_wires_config(make_config: Any) -> None:
     assert isinstance(services.wiki, WikiService)
     assert isinstance(services.rss, RSSService)
     assert services.rss.max_entries == 4
+
+
+def test_build_services_uses_web_preview_without_telegram_credentials(make_config: Any) -> None:
+    config = make_config(
+        telegram_api_id=None,
+        telegram_api_hash=None,
+        telegram_session=None,
+        telegram_proxy="http://proxy.local:8080",
+        max_file_bytes=123456,
+        max_telegram_messages=7,
+        max_telegram_media=3,
+        max_media_batch_bytes=5000,
+    )
+    services = build_services(config)
+    assert isinstance(services.telegram, TelegramWebService)
+    assert services.telegram.proxy == "http://proxy.local:8080"
+    assert services.telegram.max_messages == 7
+    assert services.telegram.max_media == 3
+    assert services.telegram.max_file_bytes == 123456
+    assert services.telegram.max_batch_bytes == 5000
+    assert not isinstance(services.telegram, TelegramService)
 
 
 async def test_id_works_before_auth_and_in_any_chat(env: BotEnv) -> None:

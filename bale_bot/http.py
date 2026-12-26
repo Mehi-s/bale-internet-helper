@@ -127,12 +127,37 @@ async def resolve_public(url: str) -> tuple[str, list[dict[str, Any]]]:
     return normalized, records
 
 
+def _validated_proxy(proxy: str | None) -> str | None:
+    if not proxy:
+        return None
+    cleaned = proxy.strip()
+    parts = urlsplit(cleaned)
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in cleaned):
+        raise FetchError("نشانی پروکسی نامعتبر است.")
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        raise FetchError("نشانی پروکسی نامعتبر است.")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise FetchError("نشانی پروکسی نامعتبر است.") from exc
+    if port is None or parts.query or parts.fragment:
+        raise FetchError("نشانی پروکسی نامعتبر است.")
+    return cleaned
+
+
 @asynccontextmanager
-async def open_public(url: str, *, max_redirects: int = 5) -> AsyncIterator[aiohttp.ClientResponse]:
+async def open_public(
+    url: str, *, max_redirects: int = 5, proxy: str | None = None
+) -> AsyncIterator[aiohttp.ClientResponse]:
+    proxy_url = _validated_proxy(proxy)
     current = url
     for redirect_count in range(max_redirects + 1):
         normalized, records = await resolve_public(current)
-        connector = aiohttp.TCPConnector(resolver=PinnedResolver(records), force_close=True)
+        connector = (
+            aiohttp.TCPConnector(force_close=True)
+            if proxy_url
+            else aiohttp.TCPConnector(resolver=PinnedResolver(records), force_close=True)
+        )
         session = aiohttp.ClientSession(
             connector=connector,
             trust_env=False,
@@ -141,7 +166,10 @@ async def open_public(url: str, *, max_redirects: int = 5) -> AsyncIterator[aioh
         )
         response: aiohttp.ClientResponse | None = None
         try:
-            response = await session.get(normalized, allow_redirects=False)
+            request_kwargs: dict[str, Any] = {"allow_redirects": False}
+            if proxy_url:
+                request_kwargs["proxy"] = proxy_url
+            response = await session.get(normalized, **request_kwargs)
             if response.status in REDIRECT_CODES:
                 location = response.headers.get("Location")
                 previous_scheme = urlsplit(normalized).scheme
@@ -170,9 +198,14 @@ async def open_public(url: str, *, max_redirects: int = 5) -> AsyncIterator[aioh
     raise FetchError("تعداد تغییرمسیرها بیش از حد مجاز است.")
 
 
-async def fetch_bytes(url: str, max_bytes: int, *, timeout: float = 30) -> tuple[bytes, str, str]:
+async def fetch_bytes(
+    url: str, max_bytes: int, *, timeout: float = 30, proxy: str | None = None
+) -> tuple[bytes, str, str]:
     try:
         async with asyncio.timeout(timeout):
+            if proxy:
+                async with open_public(url, proxy=proxy) as response:
+                    return await _read_response(response, max_bytes)
             async with open_public(url) as response:
                 return await _read_response(response, max_bytes)
     except TimeoutError as exc:
@@ -244,11 +277,13 @@ async def download_public(
     max_bytes: int,
     timeout: float = 900,
     fallback_name: str = "download.bin",
+    proxy: str | None = None,
 ) -> DownloadedFile:
     directory.mkdir(parents=True, exist_ok=True)
     try:
         async with asyncio.timeout(timeout):
-            async with open_public(url) as response:
+            opening = open_public(url, proxy=proxy) if proxy else open_public(url)
+            async with opening as response:
                 disposition = response.headers.get("Content-Disposition")
                 filename = filename_from_disposition(disposition, fallback_name)
                 content_type = response.headers.get("Content-Type", "").lower()

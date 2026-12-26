@@ -51,6 +51,38 @@ def test_load_config_defaults(tmp_path: Path) -> None:
     assert config.job_attempt_limit == 2
 
 
+def test_load_config_without_telegram_credentials_uses_web_mode(tmp_path: Path) -> None:
+    env = valid_env(tmp_path)
+    for key in ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION"):
+        env.pop(key)
+    config = load_config(env)
+    assert config.telegram_api_id is None
+    assert config.telegram_api_hash is None
+    assert config.telegram_session is None
+
+
+@pytest.mark.parametrize(
+    ("kept", "missing"),
+    [
+        ({"TELEGRAM_API_ID": "12345"}, "TELEGRAM_API_HASH"),
+        ({"TELEGRAM_API_HASH": "a" * 32}, "TELEGRAM_API_ID"),
+        ({"TELEGRAM_SESSION": "s" * 120}, "TELEGRAM_API_ID"),
+        ({"TELEGRAM_API_ID": "12345", "TELEGRAM_SESSION": "s" * 120}, "TELEGRAM_API_HASH"),
+        ({"TELEGRAM_API_HASH": "a" * 32, "TELEGRAM_SESSION": "s" * 120}, "TELEGRAM_API_ID"),
+    ],
+)
+def test_load_config_rejects_partial_telegram_credentials(
+    tmp_path: Path, kept: dict[str, str], missing: str
+) -> None:
+    env = valid_env(tmp_path)
+    for key in ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION"):
+        env.pop(key)
+    env.update(kept)
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env)
+    assert missing in str(excinfo.value)
+
+
 def test_load_config_optional_values(tmp_path: Path) -> None:
     env = valid_env(
         tmp_path,

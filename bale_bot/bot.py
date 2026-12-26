@@ -22,6 +22,7 @@ from .services.telegram import (
     parse_channel_count,
     parse_channel_url,
 )
+from .services.telegram_web import TelegramWebService
 from .services.wiki import WikiService
 from .services.youtube import YouTubeError, YouTubeService, normalize_video_url, parse_quality
 from .state import QueueError, State
@@ -59,7 +60,7 @@ HELP_TEXT = """راهنمای ربات دریافت محتوا
 قابلیت‌ها:
 • جستجو و دانلود از یوتیوب
 • جستجوی وب با گوگل و DuckDuckGo
-• دریافت آخرین پیام‌های کانال عمومی تلگرام (متن، عکس، ویدیو)
+• دریافت آخرین پیام‌های کانال عمومی تلگرام (متن، عکس، ویدیو) بدون نیاز به ورود حساب تلگرام
 • دانلود فایل از لینک مستقیم
 • خواندن متن صفحه وب، جستجو در ویکی‌پدیای فارسی و خوراک RSS
 
@@ -94,6 +95,7 @@ HELP_TEXT = """راهنمای ربات دریافت محتوا
 • کیفیت‌های مجاز ویدیو: 144، 240، 360، 480، 720، 1080 و best
 • حداکثر حجم هر فایل ورودی 200 مگابایت است.
 • فایل‌های بزرگ‌تر از حد ارسال بله، به صورت ZIP و چند بخش ارسال می‌شوند.
+• کانال تلگرام باید عمومی باشد و پیش‌نمایش وب آن فعال باشد؛ در حالت پیش‌نمایش وب، ویدیوهای حجیم یا پیوست‌های غیرعکس و غیرویدیو ممکن است در دسترس نباشند.
 • دانلود پلی‌لیست، پخش زنده و محتوای کانال خصوصی پشتیبانی نمی‌شود.
 • جستجوی گوگل بدون کلید رسمی ممکن است از طریق Startpage انجام شود و نام موتور واقعی در پاسخ نوشته می‌شود.
 • ربات روی GitHub Actions اجرا می‌شود؛ ممکن است بین بخش‌ها کمی تأخیر باشد و در قطعی کامل اینترنت کار نکند.
@@ -151,6 +153,25 @@ def _is_private_chat(chat: dict[str, Any], user_id: int, chat_id: int) -> bool:
 
 
 def build_services(config: Config) -> Services:
+    if config.telegram_api_id is not None and config.telegram_api_hash and config.telegram_session:
+        telegram: Any = TelegramService(
+            api_id=config.telegram_api_id,
+            api_hash=config.telegram_api_hash,
+            session=config.telegram_session,
+            proxy_url=config.telegram_proxy,
+            max_messages=config.max_telegram_messages,
+            max_media=config.max_telegram_media,
+            max_file_bytes=config.max_file_bytes,
+            max_batch_bytes=config.max_media_batch_bytes,
+        )
+    else:
+        telegram = TelegramWebService(
+            proxy_url=config.telegram_proxy,
+            max_messages=config.max_telegram_messages,
+            max_media=config.max_telegram_media,
+            max_file_bytes=config.max_file_bytes,
+            max_batch_bytes=config.max_media_batch_bytes,
+        )
     return Services(
         youtube=YouTubeService(
             proxy=config.youtube_proxy,
@@ -164,16 +185,7 @@ def build_services(config: Config) -> Services:
             google_api_key=config.google_api_key,
             google_cse_id=config.google_cse_id,
         ),
-        telegram=TelegramService(
-            api_id=config.telegram_api_id,
-            api_hash=config.telegram_api_hash,
-            session=config.telegram_session,
-            proxy_url=config.telegram_proxy,
-            max_messages=config.max_telegram_messages,
-            max_media=config.max_telegram_media,
-            max_file_bytes=config.max_file_bytes,
-            max_batch_bytes=config.max_media_batch_bytes,
-        ),
+        telegram=telegram,
         reader=ReaderService(
             max_bytes=config.max_text_page_bytes,
             max_chars=config.max_article_chars,
