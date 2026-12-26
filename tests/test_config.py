@@ -105,6 +105,12 @@ def test_load_config_optional_values(tmp_path: Path) -> None:
     assert config.search_region == "us-en"
 
 
+def test_load_config_accepts_actions_jwt_style_github_token(tmp_path: Path) -> None:
+    token = "ghs_" + "a" * 40 + "." + "b" * 80 + "-c" + "." + "d" * 40
+    config = load_config(valid_env(tmp_path, GITHUB_TOKEN=token))
+    assert config.github_token == token
+
+
 @pytest.mark.parametrize(
     ("name", "value", "message"),
     [
@@ -133,7 +139,7 @@ def test_load_config_optional_values(tmp_path: Path) -> None:
         ("GOOGLE_CSE_ID", "short", "GOOGLE_CSE_ID"),
         ("GITHUB_TOKEN", "short", "GITHUB_TOKEN"),
         ("GITHUB_TOKEN", "bad token!", "GITHUB_TOKEN"),
-        ("GITHUB_TOKEN", "ghp_" + "a" * 30 + "-", "GITHUB_TOKEN"),
+        ("GITHUB_TOKEN", "ghp_" + "a" * 30 + "!", "GITHUB_TOKEN"),
     ],
 )
 def test_load_config_rejects_invalid(tmp_path: Path, name: str, value: str, message: str) -> None:

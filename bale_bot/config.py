@@ -135,7 +135,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     if google_cx and not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", google_cx):
         raise ConfigError("GOOGLE_CSE_ID has an unexpected format")
     github_token = _text(env, "GITHUB_TOKEN")
-    if github_token and not re.fullmatch(r"[A-Za-z0-9_]{20,255}", github_token):
+    if github_token and not re.fullmatch(r"[A-Za-z0-9_.-]{20,1024}", github_token):
         raise ConfigError("GITHUB_TOKEN has an unexpected format")
     return Config(
         bot_token=token,
