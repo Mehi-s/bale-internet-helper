@@ -1,0 +1,130 @@
+name: Upload Space Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spaces:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install aiohttp
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -q aiohttp
+      - name: Compare spaces and BaleAPI session
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+        run: |
+          python - <<'PY'
+          import asyncio, json, os, re, time
+          from pathlib import Path
+          import aiohttp
+          from bale_bot.api import BaleAPI
+
+          TOKEN = os.environ["BALE_BOT_TOKEN"].strip()
+          raw_ids = os.environ.get("ALLOWED_USER_IDS", "")
+          ids = [int(x) for x in re.split(r"[\s,;]+", raw_ids.strip()) if x.isdigit()]
+          if not ids:
+              raise SystemExit("no allowed chat id")
+          CHAT = ids[0]
+          BASE = "https://tapi.bale.ai"
+          SIZE = 19_000_000
+          SIMPLE = "diag test"
+
+          async def delete_raw(session, message_id):
+              try:
+                  async with session.post(
+                      f"{BASE}/bot{TOKEN}/deleteMessage",
+                      json={"chat_id": CHAT, "message_id": message_id},
+                      allow_redirects=False,
+                  ) as response:
+                      print(f"delete {message_id}: status={response.status}", flush=True)
+              except Exception as exc:
+                  print(f"delete {message_id}: EXC {type(exc).__name__}", flush=True)
+
+          async def raw_send(path, label):
+              timeout = aiohttp.ClientTimeout(total=600, connect=20, sock_read=500)
+              async with aiohttp.ClientSession(trust_env=False, timeout=timeout) as session:
+                  form = aiohttp.FormData()
+                  form.add_field("chat_id", str(CHAT))
+                  form.add_field("caption", SIMPLE)
+                  handle = path.open("rb")
+                  form.add_field("document", handle, filename=label)
+                  t0 = time.perf_counter()
+                  message_id = None
+                  try:
+                      async with session.post(f"{BASE}/bot{TOKEN}/sendDocument", data=form, allow_redirects=False) as response:
+                          body = await response.text()
+                          elapsed = time.perf_counter() - t0
+                          parsed = json.loads(body)
+                          if isinstance(parsed, dict) and parsed.get("ok"):
+                              message_id = parsed.get("result", {}).get("message_id")
+                          print(f"RAW {label}: status={response.status} total={elapsed:.2f}s message_id={message_id}", flush=True)
+                  except Exception as exc:
+                      print(f"RAW {label}: EXC {type(exc).__name__} total={time.perf_counter()-t0:.2f}s", flush=True)
+                  finally:
+                      handle.close()
+                  if message_id is not None:
+                      await delete_raw(session, message_id)
+
+          async def api_send(api, path, label):
+              t0 = time.perf_counter()
+              try:
+                  result = await api.send_media("sendDocument", CHAT, "document", path, caption=SIMPLE)
+              except Exception as exc:
+                  print(f"API {label}: EXC {type(exc).__name__} code={getattr(exc,'code',None)} total={time.perf_counter()-t0:.2f}s", flush=True)
+                  return
+              elapsed = time.perf_counter() - t0
+              mid = result.get("message_id")
+              print(f"API {label}: total={elapsed:.2f}s message_id={mid}", flush=True)
+              if isinstance(mid, int):
+                  try:
+                      res = await api.call("deleteMessage", {"chat_id": CHAT, "message_id": mid})
+                      print(f"api delete {mid}: {res}", flush=True)
+                  except Exception as exc:
+                      print(f"api delete {mid}: EXC {type(exc).__name__}", flush=True)
+
+          async def main():
+              d = Path("/tmp/updiag4")
+              d.mkdir(exist_ok=True)
+              data = d / "payload.bin"
+              with data.open("wb") as fh:
+                  remaining = SIZE
+                  while remaining > 0:
+                      chunk = os.urandom(min(1024 * 1024, remaining))
+                      fh.write(chunk)
+                      remaining -= len(chunk)
+
+              space1 = d / "Big Test Video -xyz789.zip.001"
+              nospace1 = d / "BigTestVideo-xyz789.zip.001"
+              space2 = d / "Big Test Video 2 -xyz789.zip.001"
+              nospace2 = d / "BigTestVideo2-xyz789.zip.001"
+              for target in (space1, nospace1, space2, nospace2):
+                  os.link(data, target)
+
+              await raw_send(space1, space1.name)
+              await raw_send(nospace1, nospace1.name)
+
+              api = BaleAPI(TOKEN)
+              await api.start()
+              await api_send(api, space2, space2.name)
+              await api_send(api, nospace2, nospace2.name)
+              await api.close()
+
+          asyncio.run(main())
+          PY
