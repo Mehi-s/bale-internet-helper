@@ -32,6 +32,7 @@ SEGMENT_SECRETS = {
     "youtube_cookies": "YOUTUBE_COOKIES",
     "google_api_key": "GOOGLE_API_KEY",
     "google_cse_id": "GOOGLE_CSE_ID",
+    "github_token": "GITHUB_TOKEN",
 }
 
 

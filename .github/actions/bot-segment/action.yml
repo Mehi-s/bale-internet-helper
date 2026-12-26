@@ -55,6 +55,10 @@ inputs:
     description: Optional Google Programmable Search engine ID
     required: false
     default: ""
+  github_token:
+    description: Optional GitHub token for higher GitHub API rate limits
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -74,6 +78,7 @@ runs:
         YOUTUBE_COOKIES: ${{ inputs.youtube_cookies }}
         GOOGLE_API_KEY: ${{ inputs.google_api_key }}
         GOOGLE_CSE_ID: ${{ inputs.google_cse_id }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
         SEGMENT_SECONDS: ${{ inputs.segment_seconds }}
         BOT_DEADLINE_EPOCH: ${{ inputs.deadline_epoch }}
       run: python -m bale_bot

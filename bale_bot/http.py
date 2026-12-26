@@ -7,7 +7,7 @@ import mimetypes
 import re
 import socket
 import unicodedata
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,10 +147,15 @@ def _validated_proxy(proxy: str | None) -> str | None:
 
 @asynccontextmanager
 async def open_public(
-    url: str, *, max_redirects: int = 5, proxy: str | None = None
+    url: str,
+    *,
+    max_redirects: int = 5,
+    proxy: str | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> AsyncIterator[aiohttp.ClientResponse]:
     proxy_url = _validated_proxy(proxy)
     current = url
+    header_map: dict[str, str] | None = dict(headers) if headers else None
     for redirect_count in range(max_redirects + 1):
         normalized, records = await resolve_public(current)
         connector = (
@@ -169,11 +174,14 @@ async def open_public(
             request_kwargs: dict[str, Any] = {"allow_redirects": False}
             if proxy_url:
                 request_kwargs["proxy"] = proxy_url
+            if header_map:
+                request_kwargs["headers"] = header_map
             response = await session.get(normalized, **request_kwargs)
             if response.status in REDIRECT_CODES:
                 location = response.headers.get("Location")
                 previous_scheme = urlsplit(normalized).scheme
-                await response.release()
+                previous_host = urlsplit(normalized).hostname
+                response.release()
                 await session.close()
                 response = None
                 if not location:
@@ -183,6 +191,9 @@ async def open_public(
                 following = urljoin(normalized, location)
                 if previous_scheme == "https" and urlsplit(following).scheme.lower() == "http":
                     raise FetchError("تغییرمسیر از HTTPS به HTTP پذیرفته نیست.")
+                if urlsplit(following).hostname != previous_host:
+                    # Never forward per-request credentials to a different host.
+                    header_map = None
                 current = following
                 continue
             if response.status < 200 or response.status >= 300:
@@ -199,14 +210,16 @@ async def open_public(
 
 
 async def fetch_bytes(
-    url: str, max_bytes: int, *, timeout: float = 30, proxy: str | None = None
+    url: str,
+    max_bytes: int,
+    *,
+    timeout: float = 30,
+    proxy: str | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> tuple[bytes, str, str]:
     try:
         async with asyncio.timeout(timeout):
-            if proxy:
-                async with open_public(url, proxy=proxy) as response:
-                    return await _read_response(response, max_bytes)
-            async with open_public(url) as response:
+            async with open_public(url, proxy=proxy, headers=headers) as response:
                 return await _read_response(response, max_bytes)
     except TimeoutError as exc:
         raise FetchError("مهلت دریافت صفحه به پایان رسید.", retryable=True) from exc
@@ -278,12 +291,12 @@ async def download_public(
     timeout: float = 900,
     fallback_name: str = "download.bin",
     proxy: str | None = None,
+    on_progress: Callable[[int], None] | None = None,
 ) -> DownloadedFile:
     directory.mkdir(parents=True, exist_ok=True)
     try:
         async with asyncio.timeout(timeout):
-            opening = open_public(url, proxy=proxy) if proxy else open_public(url)
-            async with opening as response:
+            async with open_public(url, proxy=proxy) as response:
                 disposition = response.headers.get("Content-Disposition")
                 filename = filename_from_disposition(disposition, fallback_name)
                 content_type = response.headers.get("Content-Type", "").lower()
@@ -297,6 +310,7 @@ async def download_public(
                     raise FetchError("حجم فایل از سقف مجاز بیشتر است.")
                 digest = hashlib.sha256()
                 size = 0
+                report_at = 1_048_576
                 try:
                     with path.open("wb") as output:
                         async for chunk in response.content.iter_chunked(128 * 1024):
@@ -305,9 +319,14 @@ async def download_public(
                                 raise FetchError("حجم فایل از سقف مجاز بیشتر است.")
                             digest.update(chunk)
                             output.write(chunk)
+                            if on_progress is not None and size >= report_at:
+                                on_progress(size)
+                                report_at = size + 1_048_576
                     if size == 0:
                         path.unlink(missing_ok=True)
                         raise FetchError("فایل دریافتی خالی است.")
+                    if on_progress is not None:
+                        on_progress(size)
                 except BaseException:
                     path.unlink(missing_ok=True)
                     raise

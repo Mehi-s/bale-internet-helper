@@ -37,6 +37,7 @@ def test_load_config_defaults(tmp_path: Path) -> None:
     assert config.youtube_cookies is None
     assert config.google_api_key is None
     assert config.google_cse_id is None
+    assert config.github_token is None
     assert config.search_region == "ir-fa"
     assert config.upload_limit == 19_000_000
     assert config.photo_upload_limit == 9_500_000
@@ -91,6 +92,7 @@ def test_load_config_optional_values(tmp_path: Path) -> None:
         YOUTUBE_COOKIES="# Netscape HTTP Cookie File\n",
         GOOGLE_API_KEY="A" * 30,
         GOOGLE_CSE_ID="b" * 15,
+        GITHUB_TOKEN="ghs_" + "c" * 24,
         SEARCH_REGION="us-en",
     )
     config = load_config(env)
@@ -99,6 +101,7 @@ def test_load_config_optional_values(tmp_path: Path) -> None:
     assert config.youtube_cookies is not None
     assert config.google_api_key == "A" * 30
     assert config.google_cse_id == "b" * 15
+    assert config.github_token == "ghs_" + "c" * 24
     assert config.search_region == "us-en"
 
 
@@ -128,6 +131,9 @@ def test_load_config_optional_values(tmp_path: Path) -> None:
         ("GOOGLE_CSE_ID", "b" * 15, "GOOGLE_API_KEY and GOOGLE_CSE_ID"),
         ("GOOGLE_API_KEY", "bad key!", "GOOGLE_API_KEY"),
         ("GOOGLE_CSE_ID", "short", "GOOGLE_CSE_ID"),
+        ("GITHUB_TOKEN", "short", "GITHUB_TOKEN"),
+        ("GITHUB_TOKEN", "bad token!", "GITHUB_TOKEN"),
+        ("GITHUB_TOKEN", "ghp_" + "a" * 30 + "-", "GITHUB_TOKEN"),
     ],
 )
 def test_load_config_rejects_invalid(tmp_path: Path, name: str, value: str, message: str) -> None:

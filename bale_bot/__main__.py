@@ -23,7 +23,7 @@ DESCRIPTION = """ربات دریافت محتوای بله برای شرایط �
 تنظیمات از متغیرهای محیطی خوانده می‌شود (نمونه در .env.example):
 BALE_BOT_TOKEN, ALLOWED_USER_IDS, TELEGRAM_API_ID, TELEGRAM_API_HASH,
 TELEGRAM_SESSION, STATE_ENCRYPTION_KEY و اختیاری‌ها مثل TELEGRAM_PROXY,
-YOUTUBE_PROXY, YOUTUBE_COOKIES, GOOGLE_API_KEY, GOOGLE_CSE_ID.
+YOUTUBE_PROXY, YOUTUBE_COOKIES, GOOGLE_API_KEY, GOOGLE_CSE_ID, GITHUB_TOKEN.
 
 کدهای خروج:
 0  پایان عادی بخش یا رسیدن به مهلت جلسه

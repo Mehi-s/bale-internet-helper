@@ -12,6 +12,7 @@ from .api import BaleError
 from .config import Config
 from .delivery import Delivery, format_size, safe_text, safe_url
 from .http import FetchError, download_public, safe_filename
+from .services.github import GitHubError
 from .services.reader import ReaderError
 from .services.rss import RSSError
 from .services.search import SearchError
@@ -22,7 +23,16 @@ from .state import State
 
 log = logging.getLogger(__name__)
 
-SERVICE_ERRORS = (YouTubeError, TelegramError, SearchError, ReaderError, WikiError, RSSError, FetchError)
+SERVICE_ERRORS = (
+    YouTubeError,
+    TelegramError,
+    SearchError,
+    ReaderError,
+    WikiError,
+    RSSError,
+    GitHubError,
+    FetchError,
+)
 
 
 @dataclass(slots=True)
@@ -33,6 +43,7 @@ class Services:
     reader: Any
     wiki: Any
     rss: Any
+    github: Any
 
 
 def _format_duration(seconds: int | None) -> str:
@@ -383,6 +394,71 @@ class JobManager:
                     kind=media.kind,
                     filename=media.filename,
                 )
+
+    async def _job_gh_zip(self, job: dict[str, Any], args: dict[str, Any], workdir: Path) -> None:
+        job_id = str(job["id"])
+        full_name = str(args.get("repo") or "")
+        ref_type = str(args.get("ref_type") or "branch")
+        ref = str(args.get("ref") or "")
+        if ref_type not in {"branch", "tag"}:
+            raise GitHubError("نوع مرجع گیت‌هاب نامعتبر است.")
+
+        def on_progress(size: int) -> None:
+            self.state.set_progress(job_id, f"دانلود کد ZIP: {format_size(size)}")
+
+        result = await self.services.github.download_archive(
+            full_name,
+            ref_type=ref_type,
+            ref=ref,
+            directory=workdir / "github",
+            max_bytes=self.config.max_file_bytes,
+            progress=on_progress,
+        )
+        label = "شاخه" if ref_type == "branch" else "تگ"
+        caption = (
+            f"کد ZIP مخزن: {safe_text(full_name, limit=120)}\n"
+            f"{label}: {safe_text(ref, limit=100)}\n"
+            f"نام فایل: {safe_text(result.filename, limit=160)}\n"
+            f"حجم: {format_size(result.size)}"
+        )
+        await self.delivery.send_file(
+            int(job["chat_id"]),
+            result.path,
+            kind="document",
+            filename=result.filename,
+            caption=caption,
+        )
+
+    async def _job_gh_asset(self, job: dict[str, Any], args: dict[str, Any], workdir: Path) -> None:
+        job_id = str(job["id"])
+        full_name = str(args.get("repo") or "")
+        tag = str(args.get("tag") or "")
+        url = str(args.get("url") or "")
+        name = str(args.get("name") or "")
+
+        def on_progress(size: int) -> None:
+            self.state.set_progress(job_id, f"دانلود فایل انتشار: {format_size(size)}")
+
+        result = await self.services.github.download_asset(
+            url,
+            workdir / "github",
+            filename=name,
+            max_bytes=self.config.max_file_bytes,
+            progress=on_progress,
+        )
+        caption = (
+            f"فایل انتشار {safe_text(tag, limit=80)} از {safe_text(full_name, limit=120)}\n"
+            f"نام فایل: {safe_text(result.filename, limit=160)}\n"
+            f"حجم: {format_size(result.size)}\n"
+            f"SHA-256: {result.sha256}"
+        )
+        await self.delivery.send_file(
+            int(job["chat_id"]),
+            result.path,
+            kind="document",
+            filename=result.filename,
+            caption=caption,
+        )
 
     async def _job_download(self, job: dict[str, Any], args: dict[str, Any], workdir: Path) -> None:
         url = str(args.get("url") or "").strip()

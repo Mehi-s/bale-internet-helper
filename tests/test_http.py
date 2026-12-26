@@ -5,6 +5,7 @@ import hashlib
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -61,7 +62,13 @@ class FakeResponse:
 
 def patch_open_public(monkeypatch: pytest.MonkeyPatch, response: FakeResponse) -> None:
     @asynccontextmanager
-    async def fake_open_public(url: str, *, max_redirects: int = 5):
+    async def fake_open_public(
+        url: str,
+        *,
+        max_redirects: int = 5,
+        proxy: str | None = None,
+        headers: Any = None,
+    ):
         try:
             yield response
         finally:
@@ -305,8 +312,14 @@ async def test_fetch_bytes_forwards_proxy_to_open_public(monkeypatch: pytest.Mon
     seen: dict[str, object] = {}
 
     @asynccontextmanager
-    async def fake_open_public(url: str, *, max_redirects: int = 5, proxy: str | None = None):
-        seen.update({"url": url, "proxy": proxy})
+    async def fake_open_public(
+        url: str,
+        *,
+        max_redirects: int = 5,
+        proxy: str | None = None,
+        headers: Any = None,
+    ):
+        seen.update({"url": url, "proxy": proxy, "headers": headers})
         response = FakeResponse(chunks=[b"ok"])
         try:
             yield response
@@ -314,9 +327,79 @@ async def test_fetch_bytes_forwards_proxy_to_open_public(monkeypatch: pytest.Mon
             response.release()
 
     monkeypatch.setattr(http, "open_public", fake_open_public)
-    data, _, _ = await fetch_bytes("https://example.com/", 10, proxy="http://127.0.0.1:8080")
+    data, _, _ = await fetch_bytes(
+        "https://example.com/", 10, proxy="http://127.0.0.1:8080", headers={"Authorization": "Bearer x"}
+    )
     assert data == b"ok"
-    assert seen == {"url": "https://example.com/", "proxy": "http://127.0.0.1:8080"}
+    assert seen == {
+        "url": "https://example.com/",
+        "proxy": "http://127.0.0.1:8080",
+        "headers": {"Authorization": "Bearer x"},
+    }
+
+
+async def test_open_public_sends_headers_and_drops_them_on_cross_host_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    responses = [
+        FakeResponse(status=302, headers={"Location": "https://other.example/file"}, url="https://api.example.com/x"),
+        FakeResponse(status=200, chunks=[b"ok"], url="https://other.example/file"),
+    ]
+
+    class FakeSession:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        async def get(self, url: str, **kwargs: Any) -> FakeResponse:
+            calls.append({"url": url, "headers": kwargs.get("headers")})
+            return responses.pop(0)
+
+        async def close(self) -> None:
+            return None
+
+    async def fake_resolve(url: str) -> tuple[str, list[dict[str, Any]]]:
+        return url, [{"host": "93.184.216.34", "family": socket.AF_INET}]
+
+    monkeypatch.setattr(http, "resolve_public", fake_resolve)
+    monkeypatch.setattr(http.aiohttp, "ClientSession", FakeSession)
+    async with http.open_public("https://api.example.com/x", headers={"Authorization": "Bearer s"}) as response:
+        assert response.url.human_repr() == "https://other.example/file"
+    assert calls == [
+        {"url": "https://api.example.com/x", "headers": {"Authorization": "Bearer s"}},
+        {"url": "https://other.example/file", "headers": None},
+    ]
+
+
+async def test_open_public_keeps_headers_on_same_host_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    responses = [
+        FakeResponse(status=301, headers={"Location": "/final"}, url="https://api.example.com/x"),
+        FakeResponse(status=200, chunks=[b"ok"], url="https://api.example.com/final"),
+    ]
+
+    class FakeSession:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        async def get(self, url: str, **kwargs: Any) -> FakeResponse:
+            calls.append({"url": url, "headers": kwargs.get("headers")})
+            return responses.pop(0)
+
+        async def close(self) -> None:
+            return None
+
+    async def fake_resolve(url: str) -> tuple[str, list[dict[str, Any]]]:
+        return url, [{"host": "93.184.216.34", "family": socket.AF_INET}]
+
+    monkeypatch.setattr(http, "resolve_public", fake_resolve)
+    monkeypatch.setattr(http.aiohttp, "ClientSession", FakeSession)
+    async with http.open_public("https://api.example.com/x", headers={"Authorization": "Bearer s"}):
+        pass
+    assert calls == [
+        {"url": "https://api.example.com/x", "headers": {"Authorization": "Bearer s"}},
+        {"url": "https://api.example.com/final", "headers": {"Authorization": "Bearer s"}},
+    ]
 
 
 @pytest.mark.parametrize(

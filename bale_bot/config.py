@@ -76,6 +76,7 @@ class Config:
     search_region: str
     google_api_key: str | None = None
     google_cse_id: str | None = None
+    github_token: str | None = None
     upload_limit: int = 19_000_000
     photo_upload_limit: int = 9_500_000
     max_file_bytes: int = 200_000_000
@@ -133,6 +134,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         raise ConfigError("GOOGLE_API_KEY has an unexpected format")
     if google_cx and not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", google_cx):
         raise ConfigError("GOOGLE_CSE_ID has an unexpected format")
+    github_token = _text(env, "GITHUB_TOKEN")
+    if github_token and not re.fullmatch(r"[A-Za-z0-9_]{20,255}", github_token):
+        raise ConfigError("GITHUB_TOKEN has an unexpected format")
     return Config(
         bot_token=token,
         allowed_user_ids=allowed,
@@ -148,4 +152,5 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         search_region=_text(env, "SEARCH_REGION", "ir-fa"),
         google_api_key=google_key or None,
         google_cse_id=google_cx or None,
+        github_token=github_token or None,
     )

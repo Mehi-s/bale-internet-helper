@@ -10,7 +10,9 @@ from conftest import FakeAPI
 
 from bale_bot.api import BaleError
 from bale_bot.delivery import Delivery
+from bale_bot.http import DownloadedFile
 from bale_bot.jobs import JobManager, Services, parse_count
+from bale_bot.services.github import GitHubError
 from bale_bot.services.reader import ReaderResult
 from bale_bot.services.rss import FeedItem, FeedResult
 from bale_bot.services.search import SearchError, SearchResponse, SearchResult
@@ -172,6 +174,138 @@ class FakeRSS:
         return self.result
 
 
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.search_pages: dict[tuple[str, int], Any] = {}
+        self.search_result: Any = None
+        self.search_error: BaseException | None = None
+        self.search_calls: list[dict[str, Any]] = []
+        self.repo_result: Any = None
+        self.repo_map: dict[str, Any] = {}
+        self.repo_error: BaseException | None = None
+        self.repo_calls: list[str] = []
+        self.releases_pages: dict[int, tuple[Any, ...]] = {}
+        self.releases: tuple[Any, ...] = ()
+        self.release_error: BaseException | None = None
+        self.release_calls: list[dict[str, Any]] = []
+        self.tag_result: Any = None
+        self.tag_error: BaseException | None = None
+        self.tag_calls: list[tuple[str, str]] = []
+        self.archive_calls: list[dict[str, Any]] = []
+        self.archive_error: BaseException | None = None
+        self.archive_content: bytes = b"PK\x03\x04zip"
+        self.archive_name: str = "repo-main.zip"
+        self.asset_calls: list[dict[str, Any]] = []
+        self.asset_error: BaseException | None = None
+        self.asset_content: bytes = b"asset-bytes"
+        self.asset_name: str = "tool.tar.gz"
+
+    async def search_repositories(self, query: str, *, page: int = 1, per_page: int = 8) -> Any:
+        self.search_calls.append({"query": query, "page": page, "per_page": per_page})
+        if self.search_error is not None:
+            raise self.search_error
+        if (query, page) in self.search_pages:
+            return self.search_pages[(query, page)]
+        assert self.search_result is not None
+        return self.search_result
+
+    async def get_repo(self, full_name: str) -> Any:
+        self.repo_calls.append(full_name)
+        if self.repo_error is not None:
+            raise self.repo_error
+        if full_name in self.repo_map:
+            return self.repo_map[full_name]
+        assert self.repo_result is not None
+        return self.repo_result
+
+    async def list_releases(self, full_name: str, *, page: int = 1, per_page: int = 6) -> tuple[Any, ...]:
+        self.release_calls.append({"repo": full_name, "page": page, "per_page": per_page})
+        if self.release_error is not None:
+            raise self.release_error
+        if page in self.releases_pages:
+            return self.releases_pages[page]
+        if page == 1:
+            return self.releases
+        return ()
+
+    async def get_release_by_tag(self, full_name: str, tag: str) -> Any:
+        self.tag_calls.append((full_name, tag))
+        if self.tag_error is not None:
+            raise self.tag_error
+        assert self.tag_result is not None
+        return self.tag_result
+
+    async def download_archive(
+        self,
+        full_name: str,
+        *,
+        ref_type: str,
+        ref: str,
+        directory: Path,
+        max_bytes: int,
+        timeout: float = 900,
+        progress: Any = None,
+    ) -> Any:
+        self.archive_calls.append(
+            {
+                "repo": full_name,
+                "ref_type": ref_type,
+                "ref": ref,
+                "directory": directory,
+                "max_bytes": max_bytes,
+                "timeout": timeout,
+            }
+        )
+        if progress is not None:
+            progress(len(self.archive_content))
+        if self.archive_error is not None:
+            raise self.archive_error
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / self.archive_name
+        path.write_bytes(self.archive_content)
+        return DownloadedFile(
+            path=path,
+            filename=self.archive_name,
+            size=len(self.archive_content),
+            sha256="a" * 64,
+            content_type="application/zip",
+        )
+
+    async def download_asset(
+        self,
+        url: str,
+        directory: Path,
+        *,
+        filename: str,
+        max_bytes: int,
+        timeout: float = 900,
+        progress: Any = None,
+    ) -> Any:
+        self.asset_calls.append(
+            {
+                "url": url,
+                "directory": directory,
+                "filename": filename,
+                "max_bytes": max_bytes,
+                "timeout": timeout,
+            }
+        )
+        if progress is not None:
+            progress(len(self.asset_content))
+        if self.asset_error is not None:
+            raise self.asset_error
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / self.asset_name
+        path.write_bytes(self.asset_content)
+        return DownloadedFile(
+            path=path,
+            filename=self.asset_name,
+            size=len(self.asset_content),
+            sha256="b" * 64,
+            content_type="application/octet-stream",
+        )
+
+
 class Env:
     def __init__(self, make_config: Any, **overrides: Any) -> None:
         self.config = make_config(**overrides)
@@ -186,6 +320,7 @@ class Env:
         self.reader = FakeReader()
         self.wiki = FakeWiki()
         self.rss = FakeRSS()
+        self.github = FakeGitHub()
         self.services = Services(
             youtube=self.youtube,
             search=self.search,
@@ -193,6 +328,7 @@ class Env:
             reader=self.reader,
             wiki=self.wiki,
             rss=self.rss,
+            github=self.github,
         )
         self.manager = JobManager(self.config, self.state, self.delivery, self.services, retry_delay=0.0)
 
@@ -822,6 +958,103 @@ async def test_worker_recovers_queued_job_and_continue_after_cancel(env: Env) ->
     await env.manager.shutdown()
     assert job["status"] == "done"
     assert "نتایج جستجوی یوتیوب" in env.api.texts[-1]
+
+
+async def test_gh_zip_job_downloads_branch_and_tag(env: Env) -> None:
+    job_id, _ = env.manager.enqueue(
+        user_id=1001,
+        chat_id=1001,
+        kind="gh_zip",
+        args={"repo": "owner/repo", "ref_type": "branch", "ref": "main"},
+    )
+    await env.manager.start()
+    job = await wait_job(env.state, job_id)
+    await env.manager.shutdown()
+    assert job["status"] == "done"
+    call = env.github.archive_calls[0]
+    assert call["repo"] == "owner/repo"
+    assert call["ref_type"] == "branch" and call["ref"] == "main"
+    assert call["directory"] == env.config.temp_root / f"job-{job_id}" / "github"
+    assert call["max_bytes"] == env.config.max_file_bytes
+    media = env.api.media[-1]
+    assert media.method == "sendDocument"
+    assert media.chat_id == 1001
+    assert media.field_name == "document"
+    assert media.data == b"PK\x03\x04zip"
+    assert "کد ZIP مخزن: owner/repo" in media.caption
+    assert "شاخه: main" in media.caption
+    assert "نام فایل: repo-main.zip" in media.caption
+    assert f"حجم: {len(env.github.archive_content)} بایت" in media.caption
+    assert not (env.config.temp_root / f"job-{job_id}").exists()
+
+    tag_id, _ = env.manager.enqueue(
+        user_id=1001,
+        chat_id=1001,
+        kind="gh_zip",
+        args={"repo": "owner/repo", "ref_type": "tag", "ref": "v1.2.3"},
+    )
+    await env.manager.start()
+    tag_job = await wait_job(env.state, tag_id)
+    await env.manager.shutdown()
+    assert tag_job["status"] == "done"
+    assert env.github.archive_calls[1]["ref_type"] == "tag"
+    assert env.github.archive_calls[1]["ref"] == "v1.2.3"
+    assert "تگ: v1.2.3" in env.api.media[-1].caption
+
+
+async def test_gh_zip_job_rejects_bad_ref_type_and_retries(env: Env) -> None:
+    bad_id, _ = env.manager.enqueue(
+        user_id=1001,
+        chat_id=1001,
+        kind="gh_zip",
+        args={"repo": "owner/repo", "ref_type": "commit", "ref": "abc"},
+    )
+    await env.manager.start()
+    bad_job = await wait_job(env.state, bad_id)
+    await env.manager.shutdown()
+    assert bad_job["status"] == "failed"
+    assert env.github.archive_calls == []
+    assert "نامعتبر" in env.api.texts[-1]
+
+    env.github.archive_error = GitHubError("موقت", retryable=True)
+    retry_id, _ = env.manager.enqueue(
+        user_id=1001,
+        chat_id=1001,
+        kind="gh_zip",
+        args={"repo": "owner/repo", "ref_type": "branch", "ref": "main"},
+    )
+    await env.manager.start()
+    retry_job = await wait_job(env.state, retry_id)
+    await env.manager.shutdown()
+    assert retry_job["status"] == "failed"
+    assert retry_job["attempts"] == 2
+    assert len(env.github.archive_calls) == 2
+
+
+async def test_gh_asset_job_downloads_and_formats_caption(env: Env) -> None:
+    url = "https://github.com/owner/repo/releases/download/v1.0/tool.tar.gz"
+    job_id, _ = env.manager.enqueue(
+        user_id=1001,
+        chat_id=1001,
+        kind="gh_asset",
+        args={"repo": "owner/repo", "tag": "v1.0", "name": "tool.tar.gz", "url": url, "size": 11},
+    )
+    await env.manager.start()
+    job = await wait_job(env.state, job_id)
+    await env.manager.shutdown()
+    assert job["status"] == "done"
+    call = env.github.asset_calls[0]
+    assert call["url"] == url
+    assert call["filename"] == "tool.tar.gz"
+    assert call["directory"] == env.config.temp_root / f"job-{job_id}" / "github"
+    assert call["max_bytes"] == env.config.max_file_bytes
+    media = env.api.media[-1]
+    assert media.method == "sendDocument"
+    assert media.data == b"asset-bytes"
+    assert "فایل انتشار v1.0 از owner/repo" in media.caption
+    assert "نام فایل: tool.tar.gz" in media.caption
+    assert "SHA-256: " + "b" * 64 in media.caption
+    assert not (env.config.temp_root / f"job-{job_id}").exists()
 
 
 async def test_notify_failure_suppresses_delivery_errors(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:

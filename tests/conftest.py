@@ -23,6 +23,14 @@ class MessageCall:
 
 
 @dataclass
+class EditCall:
+    chat_id: int
+    message_id: int
+    text: str
+    reply_markup: dict[str, Any] | None = None
+
+
+@dataclass
 class MediaCall:
     method: str
     chat_id: int
@@ -47,6 +55,8 @@ class FakeAPI:
         self.update_provider: Any = None
         self.set_commands_error: Exception | None = None
         self.answer_error: Exception | None = None
+        self.edits: list[EditCall] = []
+        self.edit_error: Exception | None = None
 
     async def start(self) -> None:
         self.started = True
@@ -81,6 +91,19 @@ class FakeAPI:
     ) -> dict[str, Any]:
         self.messages.append(MessageCall(chat_id=chat_id, text=text, reply_markup=reply_markup))
         return {"message_id": len(self.messages)}
+
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if self.edit_error is not None:
+            raise self.edit_error
+        self.edits.append(EditCall(chat_id=chat_id, message_id=message_id, text=text, reply_markup=reply_markup))
+        return {"message_id": message_id}
 
     async def send_media(
         self,

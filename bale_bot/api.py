@@ -181,6 +181,20 @@ class BaleAPI:
             raise BaleError("پاسخ نامعتبر هنگام ارسال پیام", ambiguous=True)
         return result
 
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self.call(
+            "editMessageText",
+            {"chat_id": chat_id, "message_id": message_id, "text": text, "reply_markup": reply_markup},
+            retry_rate_limit=True,
+        )
+
     async def send_media(
         self,
         method: str,
