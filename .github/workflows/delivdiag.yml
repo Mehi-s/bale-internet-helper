@@ -1,0 +1,147 @@
+name: Delivery Timing Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deliv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Ensure FFmpeg
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+      - name: Install aiohttp
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -q aiohttp
+      - name: Time real Delivery send path
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+        run: |
+          python - <<'PY'
+          import asyncio, os, re, shutil, time
+          from pathlib import Path
+          from bale_bot.api import BaleAPI
+          from bale_bot.delivery import Delivery
+
+          TOKEN = os.environ["BALE_BOT_TOKEN"].strip()
+          raw = os.environ.get("ALLOWED_USER_IDS", "")
+          ids = [int(x) for x in re.split(r"[\s,;]+", raw.strip()) if x.isdigit()]
+          if not ids:
+              raise SystemExit("no allowed chat id")
+          CHAT = ids[0]
+
+          def redact(value):
+              return str(value).replace(TOKEN, "***")
+
+          async def main():
+              api = BaleAPI(TOKEN)
+              await api.start()
+              sent = []
+              orig_media = api.send_media
+              orig_msg = api.send_message
+
+              async def timed_media(method, chat_id, field_name, path, *, caption=None, extra=None):
+                  t0 = time.perf_counter()
+                  try:
+                      res = await orig_media(method, chat_id, field_name, path, caption=caption, extra=extra)
+                  except Exception as exc:
+                      print(f"MEDIA {method} name={path.name} size={path.stat().st_size} FAILED after {time.perf_counter()-t0:.2f}s {type(exc).__name__} code={getattr(exc,'code',None)} desc={redact(getattr(exc,'description',''))[:120]!r}", flush=True)
+                      raise
+                  dt = time.perf_counter() - t0
+                  mid = res.get("message_id") if isinstance(res, dict) else None
+                  date = res.get("date") if isinstance(res, dict) else None
+                  print(f"MEDIA {method} name={path.name} size={path.stat().st_size} elapsed={dt:.2f}s message_id={mid} date={date}", flush=True)
+                  if isinstance(mid, int):
+                      sent.append(mid)
+                  return res
+
+              async def timed_msg(chat_id, text, *, reply_markup=None):
+                  t0 = time.perf_counter()
+                  res = await orig_msg(chat_id, text, reply_markup=reply_markup)
+                  dt = time.perf_counter() - t0
+                  mid = res.get("message_id") if isinstance(res, dict) else None
+                  date = res.get("date") if isinstance(res, dict) else None
+                  print(f"MSG len={len(text)} elapsed={dt:.2f}s message_id={mid} date={date}", flush=True)
+                  if isinstance(mid, int):
+                      sent.append(mid)
+                  return res
+
+              api.send_media = timed_media
+              api.send_message = timed_msg
+              delivery = Delivery(api, upload_limit=19_000_000, photo_upload_limit=10_000_000)
+              work = Path("/tmp/delivdiag")
+              shutil.rmtree(work, ignore_errors=True)
+              work.mkdir(parents=True)
+
+              mp4 = work / "Sample Video [abc123].mp4"
+              if shutil.which("ffmpeg"):
+                  proc = await asyncio.create_subprocess_exec(
+                      "ffmpeg", "-y", "-loglevel", "error",
+                      "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24",
+                      "-f", "lavfi", "-i", "sine=frequency=440",
+                      "-t", "8", "-pix_fmt", "yuv420p",
+                      "-c:v", "libx264", "-preset", "ultrafast",
+                      "-c:a", "aac", "-shortest", str(mp4),
+                  )
+                  await proc.wait()
+              if not mp4.exists():
+                  with mp4.open("wb") as fh:
+                      fh.write(os.urandom(3_000_000))
+              t0 = time.perf_counter()
+              try:
+                  await delivery.send_file(CHAT, mp4, kind="video", filename=mp4.name, caption="تست ارسال ویدیو؛ قابل حذف")
+              except Exception as exc:
+                  print(f"TOTAL small video FAILED {time.perf_counter()-t0:.2f}s {type(exc).__name__} code={getattr(exc,'code',None)}", flush=True)
+              else:
+                  print(f"TOTAL small video {time.perf_counter()-t0:.2f}s size={mp4.stat().st_size}", flush=True)
+
+              big = work / "Big Test Video [xyz789].mp4"
+              with big.open("wb") as fh:
+                  remaining = 40_000_000
+                  while remaining > 0:
+                      chunk = os.urandom(min(1024 * 1024, remaining))
+                      fh.write(chunk)
+                      remaining -= len(chunk)
+              t0 = time.perf_counter()
+              try:
+                  names = await delivery.send_file(
+                      CHAT, big, kind="video", filename=big.name,
+                      caption="ویدیو: تست بزرگ\nنام فایل: Big Test Video [xyz789].mp4\nحجم: 40.0 MB",
+                  )
+              except Exception as exc:
+                  print(f"TOTAL big split FAILED {time.perf_counter()-t0:.2f}s {type(exc).__name__} code={getattr(exc,'code',None)} desc={redact(getattr(exc,'description',''))[:120]!r}", flush=True)
+              else:
+                  print(f"TOTAL big split {time.perf_counter()-t0:.2f}s parts={names}", flush=True)
+
+              for mid in reversed(sent):
+                  t0 = time.perf_counter()
+                  try:
+                      res = await api.call("deleteMessage", {"chat_id": CHAT, "message_id": mid})
+                      print(f"DELETE {mid} result={res} elapsed={time.perf_counter()-t0:.2f}s", flush=True)
+                  except Exception as exc:
+                      print(f"DELETE {mid} FAILED {type(exc).__name__} code={getattr(exc,'code',None)}", flush=True)
+              await api.close()
+
+          asyncio.run(main())
+          PY
