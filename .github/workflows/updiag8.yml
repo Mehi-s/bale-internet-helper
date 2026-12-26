@@ -1,0 +1,127 @@
+name: BBR Delivery Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bbr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install aiohttp
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -q aiohttp
+      - name: Enable BBR congestion control
+        shell: bash
+        run: |
+          echo "before: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
+          sudo -n modprobe tcp_bbr 2>/dev/null || true
+          sudo -n sysctl -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null || true
+          echo "after: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
+      - name: Time Delivery split send with BBR
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python - <<'PY'
+          import asyncio, os, re, shutil, time
+          from pathlib import Path
+          from bale_bot.api import BaleAPI
+          from bale_bot.delivery import Delivery
+
+          TOKEN = os.environ["BALE_BOT_TOKEN"].strip()
+          SHARD = os.environ["SHARD"]
+          raw = os.environ.get("ALLOWED_USER_IDS", "")
+          ids = [int(x) for x in re.split(r"[\s,;]+", raw.strip()) if x.isdigit()]
+          if not ids:
+              raise SystemExit("no allowed chat id")
+          CHAT = ids[0]
+
+          async def main():
+              api = BaleAPI(TOKEN)
+              await api.start()
+              sent = []
+              orig_media = api.send_media
+              orig_msg = api.send_message
+
+              async def timed_media(method, chat_id, field_name, path, *, caption=None, extra=None):
+                  t0 = time.perf_counter()
+                  res = await orig_media(method, chat_id, field_name, path, caption=caption, extra=extra)
+                  dt = time.perf_counter() - t0
+                  mid = res.get("message_id") if isinstance(res, dict) else None
+                  print(f"[{SHARD}] MEDIA {method} name={path.name} size={path.stat().st_size} elapsed={dt:.2f}s mid={mid}", flush=True)
+                  if isinstance(mid, int):
+                      sent.append(mid)
+                  return res
+
+              async def timed_msg(chat_id, text, *, reply_markup=None):
+                  t0 = time.perf_counter()
+                  res = await orig_msg(chat_id, text, reply_markup=reply_markup)
+                  dt = time.perf_counter() - t0
+                  mid = res.get("message_id") if isinstance(res, dict) else None
+                  print(f"[{SHARD}] MSG len={len(text)} elapsed={dt:.2f}s mid={mid}", flush=True)
+                  if isinstance(mid, int):
+                      sent.append(mid)
+                  return res
+
+              api.send_media = timed_media
+              api.send_message = timed_msg
+              delivery = Delivery(api, upload_limit=19_000_000, photo_upload_limit=10_000_000)
+              work = Path("/tmp/updiag8") / SHARD
+              shutil.rmtree(work, ignore_errors=True)
+              work.mkdir(parents=True)
+
+              async with api._session.get("https://api.ipify.org", timeout=__import__("aiohttp").ClientTimeout(total=10)) as r:
+                  print(f"[{SHARD}] egress_ip={(await r.text()).strip()[:60]}", flush=True)
+
+              big = work / f"Shard {SHARD} Video [xyz789].mp4"
+              with big.open("wb") as fh:
+                  remaining = 40_000_000
+                  while remaining > 0:
+                      chunk = os.urandom(min(1024 * 1024, remaining))
+                      fh.write(chunk)
+                      remaining -= len(chunk)
+              t0 = time.perf_counter()
+              names = await delivery.send_file(CHAT, big, kind="video", filename=big.name, caption="ویدیو: تست بزرگ")
+              print(f"[{SHARD}] TOTAL split {time.perf_counter()-t0:.2f}s parts={len(names)}", flush=True)
+
+              single = work / f"Shard {SHARD} Small [abc123].mp4"
+              with single.open("wb") as fh:
+                  remaining = 18_500_000
+                  while remaining > 0:
+                      chunk = os.urandom(min(1024 * 1024, remaining))
+                      fh.write(chunk)
+                      remaining -= len(chunk)
+              t0 = time.perf_counter()
+              names = await delivery.send_file(CHAT, single, kind="document", filename=single.name, caption="سند: تست متوسط")
+              print(f"[{SHARD}] TOTAL single-19MB-document {time.perf_counter()-t0:.2f}s", flush=True)
+
+              for mid in reversed(sent):
+                  try:
+                      await api.call("deleteMessage", {"chat_id": CHAT, "message_id": mid})
+                  except Exception as exc:
+                      print(f"[{SHARD}] delete {mid} FAILED {type(exc).__name__}", flush=True)
+              print(f"[{SHARD}] deleted {len(sent)} messages", flush=True)
+              await api.close()
+
+          asyncio.run(main())
+          PY
