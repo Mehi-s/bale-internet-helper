@@ -12,6 +12,7 @@ from .api import BaleError
 from .config import Config
 from .delivery import Delivery, format_size, safe_text, safe_url
 from .http import FetchError, download_public, safe_filename
+from .menu import menu_keyboard, session_keyboard
 from .services.github import GitHubError
 from .services.reader import ReaderError
 from .services.rss import RSSError
@@ -265,7 +266,7 @@ class JobManager:
     async def _notify_failure(self, job: dict[str, Any], message: str) -> None:
         text = f"انجام درخواست ناموفق بود:\n{safe_text(message, limit=1500)}"
         try:
-            await self.delivery.send_text(int(job["chat_id"]), text)
+            await self.delivery.send_text(int(job["chat_id"]), text, reply_markup=menu_keyboard())
         except BaleError as exc:
             if exc.code == 401:
                 self._set_fatal("bale_auth")
@@ -287,7 +288,8 @@ class JobManager:
         if not items:
             raise YouTubeError("نتیجه‌ای برای این جستجو پیدا نشد.")
         lines = [f"نتایج جستجوی یوتیوب برای: {safe_text(query, limit=200)}", ""]
-        keyboard: list[list[dict[str, str]]] = []
+        rows: list[list[str]] = []
+        actions: dict[str, dict[str, str]] = {}
         for index, item in enumerate(items[:8], start=1):
             url = safe_url(item.url)
             lines.append(f"{index}. {safe_text(item.title, limit=200)}")
@@ -304,17 +306,23 @@ class JobManager:
                 kind="yt",
                 value={"url": item.url, "title": item.title},
             )
-            keyboard.append(
-                [
-                    {"text": f"ویدیو {index}", "callback_data": f"yt:{choice_id}:v"},
-                    {"text": f"صدا {index}", "callback_data": f"yt:{choice_id}:a"},
-                ]
-            )
-        lines.append("برای دانلود، دکمه ویدیو یا صدا را بزنید.")
+            video_label = f"ویدیو {index}"
+            audio_label = f"صدا {index}"
+            rows.append([video_label, audio_label])
+            actions[video_label] = {"op": "yt", "cid": choice_id, "mode": "v"}
+            actions[audio_label] = {"op": "yt", "cid": choice_id, "mode": "a"}
+        lines.append("برای دانلود، دکمه ویدیو یا صدا را از منوی پایین انتخاب کنید.")
+        payload = {"actions": actions, "keyboard": rows}
+        self.state.set_session(
+            user_id=int(job["user_id"]),
+            chat_id=int(job["chat_id"]),
+            action="yt_results",
+            payload=payload,
+        )
         await self.delivery.send_text(
             int(job["chat_id"]),
             "\n".join(lines),
-            reply_markup={"inline_keyboard": keyboard} if keyboard else None,
+            reply_markup=session_keyboard(payload) if rows else menu_keyboard(),
         )
 
     async def _job_youtube(self, job: dict[str, Any], args: dict[str, Any], workdir: Path) -> None:

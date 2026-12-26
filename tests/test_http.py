@@ -152,7 +152,7 @@ async def test_resolve_public_domain_with_public_records(monkeypatch: pytest.Mon
     ]
 
 
-async def test_resolve_public_blocks_domain_resolving_to_private(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_resolve_public_filters_mixed_private_records(monkeypatch: pytest.MonkeyPatch) -> None:
     loop = asyncio.get_running_loop()
 
     async def mixed(host: str, port: int, *, type: int = 0):
@@ -161,17 +161,50 @@ async def test_resolve_public_blocks_domain_resolving_to_private(monkeypatch: py
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port)),
         ]
 
+    async def no_doh(host: str) -> list[dict[str, Any]]:
+        raise AssertionError("DoH must not be queried when system DNS has a public record")
+
     monkeypatch.setattr(loop, "getaddrinfo", mixed)
-    with pytest.raises(FetchError) as exc:
-        await resolve_public("https://rebind.example/")
-    assert exc.value.retryable is False
+    monkeypatch.setattr(http, "_resolve_public_doh", no_doh)
+    normalized, records = await resolve_public("https://rebind.example/")
+    assert normalized == "https://rebind.example/"
+    assert records == [{"host": "93.184.216.34", "family": socket.AF_INET}]
+
+
+async def test_resolve_public_falls_back_to_doh_for_poisoned_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = asyncio.get_running_loop()
+
+    async def poisoned(host: str, port: int, *, type: int = 0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.2", port))]
+
+    seen_hosts: list[str] = []
+
+    async def doh(host: str) -> list[dict[str, Any]]:
+        seen_hosts.append(host)
+        return [{"host": "140.82.121.6", "family": socket.AF_INET}]
+
+    monkeypatch.setattr(loop, "getaddrinfo", poisoned)
+    monkeypatch.setattr(http, "_resolve_public_doh", doh)
+    normalized, records = await resolve_public("https://api.github.com/user")
+    assert normalized == "https://api.github.com/user"
+    assert seen_hosts == ["api.github.com"]
+    assert records == [{"host": "140.82.121.6", "family": socket.AF_INET}]
+
+
+async def test_resolve_public_blocks_domain_resolving_only_to_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = asyncio.get_running_loop()
 
     async def private(host: str, port: int, *, type: int = 0):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.0.5", port))]
 
+    async def empty_doh(host: str) -> list[dict[str, Any]]:
+        return []
+
     monkeypatch.setattr(loop, "getaddrinfo", private)
-    with pytest.raises(FetchError):
+    monkeypatch.setattr(http, "_resolve_public_doh", empty_doh)
+    with pytest.raises(FetchError) as exc:
         await resolve_public("https://internal.example/")
+    assert exc.value.retryable is False
 
     async def none(host: str, port: int, *, type: int = 0):
         return []
@@ -179,6 +212,95 @@ async def test_resolve_public_blocks_domain_resolving_to_private(monkeypatch: py
     monkeypatch.setattr(loop, "getaddrinfo", none)
     with pytest.raises(FetchError):
         await resolve_public("https://empty.example/")
+
+
+def test_doh_answer_addresses_filters_and_dedupes() -> None:
+    payload = {
+        "Status": 0,
+        "Answer": [
+            {"name": "api.github.com", "type": 5, "data": "github.com."},
+            {"name": "api.github.com", "type": 1, "data": "140.82.121.6"},
+            {"name": "api.github.com", "type": 1, "data": "140.82.121.6"},
+            {"name": "api.github.com", "type": 1, "data": "127.0.0.2"},
+            {"name": "api.github.com", "type": 28, "data": "2606:50c0:8000::153"},
+            {"name": "api.github.com", "type": 28, "data": "fe80::1"},
+            {"name": "api.github.com", "type": 1, "data": "not-an-ip"},
+            "junk",
+        ],
+    }
+    addresses = http._doh_answer_addresses(payload)
+    assert [str(address) for address in addresses] == ["140.82.121.6", "2606:50c0:8000::153"]
+    assert http._doh_answer_addresses([]) == []
+    assert http._doh_answer_addresses({"Answer": "bad"}) == []
+    assert http._doh_answer_addresses({"Answer": [{"type": True, "data": "140.82.121.6"}]}) == []
+
+
+async def test_resolve_public_doh_queries_endpoint_and_validates(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested: list[str] = []
+    responses = [
+        {"Status": 0, "Answer": [{"type": 1, "data": "127.0.0.2"}]},
+        {"Status": 0, "Answer": []},
+        {"Status": 0, "Answer": [{"type": 1, "data": "140.82.121.6"}, {"type": 28, "data": "2606:50c0:8000::153"}]},
+        {"Status": 0, "Answer": []},
+    ]
+
+    class FakeDoHResponse:
+        status = 200
+
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self.payload = payload
+
+        async def json(self, content_type: Any = None) -> dict[str, Any]:
+            return self.payload
+
+        async def __aenter__(self) -> FakeDoHResponse:
+            return self
+
+        async def __aexit__(self, *exc_info: Any) -> None:
+            return None
+
+    class FakeSession:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        def get(self, url: str, **kwargs: Any) -> FakeDoHResponse:
+            requested.append(url)
+            return FakeDoHResponse(responses.pop(0))
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *exc_info: Any) -> None:
+            return None
+
+    monkeypatch.setattr(http.aiohttp, "ClientSession", FakeSession)
+    records = await http._resolve_public_doh("api.github.com")
+    assert requested[0] == "https://1.1.1.1/dns-query?name=api.github.com&type=A"
+    assert requested[1] == "https://1.1.1.1/dns-query?name=api.github.com&type=AAAA"
+    assert requested[2] == "https://8.8.8.8/resolve?name=api.github.com&type=A"
+    assert len(requested) == 4
+    assert records == [
+        {"host": "140.82.121.6", "family": socket.AF_INET},
+        {"host": "2606:50c0:8000::153", "family": socket.AF_INET6},
+    ]
+
+
+async def test_resolve_public_doh_returns_empty_when_all_endpoints_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FailingSession:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def get(self, url: str, **kwargs: Any) -> Any:
+            raise http.aiohttp.ClientError("unreachable")
+
+        async def __aenter__(self) -> FailingSession:
+            return self
+
+        async def __aexit__(self, *exc_info: Any) -> None:
+            return None
+
+    monkeypatch.setattr(http.aiohttp, "ClientSession", FailingSession)
+    assert await http._resolve_public_doh("api.github.com") == []
 
 
 async def test_resolve_public_dns_failure_is_retryable(monkeypatch: pytest.MonkeyPatch) -> None:

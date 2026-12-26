@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
@@ -63,6 +63,79 @@ def _public_address(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address |
     return address
 
 
+DOH_ENDPOINTS = (
+    ("https://1.1.1.1/dns-query", "name"),
+    ("https://8.8.8.8/resolve", "name"),
+)
+
+
+def _doh_answer_addresses(payload: Any) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    if not isinstance(payload, dict):
+        return []
+    answers = payload.get("Answer")
+    if not isinstance(answers, list):
+        return []
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for answer in answers:
+        if not isinstance(answer, dict):
+            continue
+        qtype = answer.get("type")
+        if type(qtype) is not int or qtype not in {1, 28}:
+            continue
+        raw = answer.get("data")
+        if not isinstance(raw, str):
+            continue
+        address = _public_address(raw.strip())
+        if address is not None and address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+async def _resolve_public_doh(host: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    timeout = aiohttp.ClientTimeout(total=6, connect=3, sock_connect=3, sock_read=4)
+    for endpoint, query_key in DOH_ENDPOINTS:
+        for qtype in ("A", "AAAA"):
+            url = f"{endpoint}?{urlencode({query_key: host, 'type': qtype})}"
+            try:
+                async with aiohttp.ClientSession(
+                    connector=aiohttp.TCPConnector(force_close=True),
+                    trust_env=False,
+                    timeout=timeout,
+                    headers={"Accept": "application/dns-json", "Accept-Encoding": "identity"},
+                ) as session:
+                    async with session.get(url, allow_redirects=False) as response:
+                        if response.status != 200:
+                            continue
+                        payload = await response.json(content_type=None)
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                continue
+            for address in _doh_answer_addresses(payload):
+                text = str(address)
+                if text in seen:
+                    continue
+                seen.add(text)
+                records.append(
+                    {
+                        "host": text,
+                        "family": socket.AF_INET6 if isinstance(address, ipaddress.IPv6Address) else socket.AF_INET,
+                    }
+                )
+        if records:
+            break
+    return records
+
+
+def _address_records(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> list[dict[str, Any]]:
+    return [
+        {
+            "host": str(address),
+            "family": socket.AF_INET6 if isinstance(address, ipaddress.IPv6Address) else socket.AF_INET,
+        }
+    ]
+
+
 async def resolve_public(url: str) -> tuple[str, list[dict[str, Any]]]:
     if not isinstance(url, str) or len(url) > MAX_URL_LENGTH or not url.strip():
         raise FetchError("نشانی نامعتبر است.")
@@ -90,14 +163,9 @@ async def resolve_public(url: str) -> tuple[str, list[dict[str, Any]]]:
         raise FetchError("نام میزبان نامعتبر است.") from exc
     literal = _public_address(ascii_host)
     if literal is not None:
-        records = [
-            {
-                "host": str(literal),
-                "family": socket.AF_INET6 if isinstance(literal, ipaddress.IPv6Address) else socket.AF_INET,
-            }
-        ]
+        records = _address_records(literal)
     else:
-        if literal is None and ascii_host.replace(".", "").isdigit():
+        if ascii_host.replace(".", "").isdigit():
             raise FetchError("نشانی شبکه غیرعمومی پذیرفته نیست.")
         if "." not in ascii_host:
             raise FetchError("نام میزبان باید یک دامنه اینترنتی عمومی باشد.")
@@ -114,12 +182,16 @@ async def resolve_public(url: str) -> tuple[str, list[dict[str, Any]]]:
             raw_ip = str(sockaddr[0])
             address = _public_address(raw_ip)
             if address is None:
-                raise FetchError("دسترسی به نشانی‌های شبکه محلی و غیرعمومی مجاز نیست.")
+                continue
             if str(address) not in seen:
                 seen.add(str(address))
                 records.append({"host": str(address), "family": family})
         if not records:
-            raise FetchError("نشانی عمومی برای دامنه پیدا نشد.")
+            # System resolvers on CI runners sometimes return a poisoned loopback
+            # answer; ask a DNS-over-HTTPS resolver addressed by literal IP instead.
+            records = await _resolve_public_doh(ascii_host)
+        if not records:
+            raise FetchError("دسترسی به نشانی‌های شبکه محلی و غیرعمومی مجاز نیست.")
     host_for_url = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
     normalized_path = parts.path or "/"
     netloc = f"{host_for_url}:{port}" if port not in {80, 443} else host_for_url

@@ -183,6 +183,7 @@ async def test_send_media_and_answer_callback_and_commands(tmp_path: Path, no_sl
             {"ok": True, "result": {"message_id": 1}},
             {"ok": True, "result": True},
             {"ok": True, "result": True},
+            {"ok": True, "result": True},
         ]
     )
     api = BaleAPI("123:t", session=session)  # type: ignore[arg-type]
@@ -197,8 +198,9 @@ async def test_send_media_and_answer_callback_and_commands(tmp_path: Path, no_sl
     await api.answer_callback("cb2")
     assert session.calls[2]["json"] == {"callback_query_id": "cb2"}
 
-    await api.set_commands([("start", "راهنما")])
-    assert session.calls[3]["json"] == {"commands": [{"command": "start", "description": "راهنما"}]}
+    await api.delete_commands()
+    assert session.calls[3]["url"].endswith("/deleteMyCommands")
+    assert session.calls[3]["json"] == {}
     with pytest.raises(ValueError):
         await api.send_media("sendSticker", 9, "sticker", media)
 
@@ -212,13 +214,9 @@ async def test_answer_callback_is_not_retried(no_sleep: list[float]) -> None:
     assert no_sleep == []
 
 
-async def test_set_commands_sends_commands_list() -> None:
+async def test_delete_commands_posts_empty_object() -> None:
     session = FakeSession([{"ok": True, "result": True}])
     api = BaleAPI("123:t", session=session)  # type: ignore[arg-type]
-    await api.set_commands([("start", "راهنما"), ("help", "کمک")])
-    assert session.calls[0]["json"] == {
-        "commands": [
-            {"command": "start", "description": "راهنما"},
-            {"command": "help", "description": "کمک"},
-        ]
-    }
+    await api.delete_commands()
+    assert session.calls[0]["url"].endswith("/deleteMyCommands")
+    assert session.calls[0]["json"] == {}

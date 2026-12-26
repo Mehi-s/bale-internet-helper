@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +225,5 @@ class BaleAPI:
             params["show_alert"] = alert
         await self.call("answerCallbackQuery", params, timeout=25)
 
-    async def set_commands(self, commands: Sequence[tuple[str, str]]) -> None:
-        payload = [{"command": command, "description": description} for command, description in commands]
-        await self.call("setMyCommands", {"commands": payload}, retry_safe=True)
+    async def delete_commands(self) -> None:
+        await self.call("deleteMyCommands", {}, retry_safe=True)

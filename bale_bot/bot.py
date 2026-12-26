@@ -13,6 +13,29 @@ from .config import ALLOWED_QUALITIES, Config
 from .delivery import Delivery, format_size, safe_text, safe_url
 from .http import safe_filename
 from .jobs import JobManager, Services, parse_count
+from .menu import (
+    BTN_CANCEL_JOB,
+    BTN_DOWNLOAD,
+    BTN_GITHUB,
+    BTN_QUEUE,
+    BTN_READ,
+    BTN_RSS,
+    BTN_SETTINGS,
+    BTN_STATUS,
+    BTN_TG,
+    BTN_WEB_DDG,
+    BTN_WEB_GOOGLE,
+    BTN_WIKI,
+    BTN_YT_AUDIO,
+    BTN_YT_SEARCH,
+    BTN_YT_VIDEO,
+    MAIN_MENU_ROWS,
+    MENU_HELP,
+    MENU_HOME,
+    menu_keyboard,
+    reply_keyboard,
+    session_keyboard,
+)
 from .services.github import (
     GitHubError,
     GitHubService,
@@ -44,66 +67,27 @@ EXIT_CONFIG = 2
 EXIT_FATAL = 3
 EXIT_TRANSIENT = 4
 
-COMMANDS: tuple[tuple[str, str], ...] = (
-    ("start", "نمایش راهنما"),
-    ("help", "راهنمای ربات"),
-    ("id", "نمایش شناسه کاربری"),
-    ("ytsearch", "جستجوی ویدیو در یوتیوب"),
-    ("yt", "دانلود ویدیوی یوتیوب"),
-    ("audio", "دانلود صدای یوتیوب"),
-    ("google", "جستجوی وب با گوگل"),
-    ("ddg", "جستجوی وب با DuckDuckGo"),
-    ("search", "جستجوی وب با DuckDuckGo"),
-    ("tg", "دریافت آخرین پیام‌های کانال عمومی تلگرام"),
-    ("github", "جستجو و دانلود از گیت‌هاب"),
-    ("download", "دانلود فایل از لینک مستقیم"),
-    ("read", "خواندن متن صفحه وب"),
-    ("wiki", "جستجو در ویکی‌پدیای فارسی"),
-    ("rss", "خواندن خوراک RSS"),
-    ("status", "وضعیت درخواست‌های شما"),
-    ("queue", "وضعیت صف"),
-    ("cancel", "لغو درخواست"),
-    ("settings", "تنظیمات کیفیت"),
-)
+HOME_TEXT = "منوی اصلی فعال است. یکی از دکمه‌های منوی پایین را انتخاب کنید."
 
 HELP_TEXT = """راهنمای ربات دریافت محتوا
 
-قابلیت‌ها:
-• جستجو و دانلود از یوتیوب
-• جستجوی وب با گوگل و DuckDuckGo
-• دریافت آخرین پیام‌های کانال عمومی تلگرام (متن، عکس، ویدیو) بدون نیاز به ورود حساب تلگرام
-• جستجوی مخزن‌های گیت‌هاب و دانلود کد ZIP و فایل‌های انتشار آن‌ها
-• دانلود فایل از لینک مستقیم
-• خواندن متن صفحه وب، جستجو در ویکی‌پدیای فارسی و خوراک RSS
+همه امکانات از دکمه‌های منوی پایین انجام می‌شوند؛ نیازی به نوشتن دستور نیست.
 
-دستورها:
-/start یا /help — نمایش همین راهنما
-/id — نمایش شناسه کاربری و گفتگو
-/ytsearch عبارت — جستجوی ویدیو در یوتیوب
-/yt لینک (کیفیت) — دانلود ویدیوی یوتیوب؛ کیفیت پیش‌فرض 480
-/audio لینک — دانلود صدای یوتیوب به صورت MP3
-/google عبارت — جستجوی وب با گوگل
-/ddg عبارت — جستجوی وب با DuckDuckGo
-/search عبارت — مثل /ddg
-/tg لینک‌کانال (تعداد) — آخرین پیام‌های کانال عمومی تلگرام؛ پیش‌فرض 10 و حداکثر 50
-/github عبارت یا owner/repo یا لینک — جستجو در گیت‌هاب و منوی دانلود کد ZIP و نسخه‌ها
-/download لینک — دانلود فایل از لینک مستقیم
-/read لینک — متن قابل خواندن صفحه به همراه فایل متنی
-/wiki عبارت — خلاصه مقاله ویکی‌پدیای فارسی
-/rss لینک (تعداد) — تیترهای خوراک RSS
-/status — وضعیت درخواست‌های شما
-/queue — وضعیت صف
-/cancel (شناسه) — لغو درخواست در حال انجام یا در انتظار
-/settings (کیفیت) — مشاهده یا تغییر کیفیت پیش‌فرض ویدیو
-
-نمونه‌ها:
-/ytsearch آموزش پایتون
-/yt https://www.youtube.com/watch?v=example 720
-/audio https://youtu.be/example
-/tg https://t.me/examplechannel 20
-/google قیمت دلار
-/github yt-dlp
-/download https://example.com/file.pdf
+دکمه‌های منو:
+• جستجوی یوتیوب — عبارت را بفرستید تا ویدیوها و دکمه‌های دانلود ویدیو یا صدا را ببینید
+• دانلود ویدیوی یوتیوب — لینک ویدیو و در صورت تمایل کیفیت را بفرستید؛ کیفیت پیش‌فرض 480
+• دانلود صدای یوتیوب — لینک ویدیو را بفرستید تا صدا به صورت MP3 دریافت شود
+• کانال تلگرام — لینک کانال عمومی و در صورت تمایل تعداد پیام‌ها؛ پیش‌فرض 10 و حداکثر 50
+• جستجوی وب (گوگل) و جستجوی وب (DuckDuckGo) — عبارت جستجو را بفرستید
+• گیت‌هاب — عبارت جستجو، owner/repo یا لینک github.com را بفرستید؛ جستجوی مخزن، دانلود کد ZIP و دانلود فایل‌های انتشار
+• دانلود فایل — لینک مستقیم فایل را بفرستید
+• خواندن صفحه وب — لینک صفحه را بفرستید تا متن و فایل متنی دریافت کنید
+• ویکی‌پدیا — عبارت را بفرستید تا خلاصه مقاله دریافت کنید
+• خوراک RSS — لینک خوراک و در صورت تمایل تعداد تیترها را بفرستید
+• وضعیت درخواست‌ها، صف درخواست‌ها و لغو درخواست
+• تنظیمات — انتخاب کیفیت پیش‌فرض ویدیوی یوتیوب
+• منوی اصلی — بازگشت به همین منو
+• راهنما — نمایش همین راهنما
 
 نکته‌ها:
 • کیفیت‌های مجاز ویدیو: 144، 240، 360، 480، 720، 1080 و best
@@ -115,7 +99,9 @@ HELP_TEXT = """راهنمای ربات دریافت محتوا
 • جستجوی داک‌داک‌گو در صورت خطا از Yahoo یا Bing استفاده می‌کند.
 • اگر یوتیوب دانلود مستقیم را روی اجراکننده محدود کند، ربات از مسیر جایگزین (Invidious) استفاده می‌کند؛ در این حالت کیفیت و سرعت ممکن است متفاوت باشد.
 • ربات روی GitHub Actions اجرا می‌شود؛ ممکن است بین بخش‌ها کمی تأخیر باشد و در قطعی کامل اینترنت کار نکند.
-• این سرویس تضمینی نیست و ممکن است برخی سرویس‌ها موقتاً در دسترس نباشند."""
+• این سرویس تضمینی نیست و ممکن است برخی سرویس‌ها موقتاً در دسترس نباشند.
+
+برای دیدن شناسه کاربری خود، دستور /id را بفرستید."""
 
 KIND_LABELS = {
     "yt_search": "جستجوی یوتیوب",
@@ -138,16 +124,56 @@ STATUS_LABELS = {
     "cancelled": "لغو شد",
 }
 
-GITHUB_HELP = """گیت‌هاب — جستجو و دانلود
+INPUT_PROMPTS = {
+    "yt_search": "عبارت جستجو در یوتیوب را بفرستید.",
+    "yt_video": (
+        "لینک ویدیوی یوتیوب را به همراه کیفیت دلخواه بفرستید.\n"
+        "مثال: https://www.youtube.com/watch?v=example 720\n"
+        "اگر کیفیتی ننویسید، کیفیت پیش‌فرض تنظیمات استفاده می‌شود."
+    ),
+    "yt_audio": (
+        "لینک ویدیوی یوتیوب را بفرستید تا صدا به صورت MP3 دریافت شود.\n"
+        "مثال: https://youtu.be/example"
+    ),
+    "search_google": "عبارت جستجو را برای گوگل بفرستید.",
+    "search_ddg": "عبارت جستجو را برای DuckDuckGo بفرستید.",
+    "tg": (
+        "لینک کانال عمومی تلگرام را بفرستید؛ در صورت تمایل تعداد پیام‌ها را هم بعد از آن بنویسید.\n"
+        "مثال: https://t.me/examplechannel 20\n"
+        "پیش‌فرض 10 و حداکثر 50 پیام."
+    ),
+    "github": (
+        "عبارت جستجو، نام مخزن به شکل owner/repo یا لینک github.com را بفرستید.\n"
+        "مثال‌ها: yt-dlp | owner/repo | https://github.com/owner/repo/releases"
+    ),
+    "download": "لینک مستقیم فایل (http یا https) را بفرستید.",
+    "read": "لینک صفحه وب (http یا https) را بفرستید تا متن آن خوانده شود.",
+    "wiki": "عبارت مورد جستجو در ویکی‌پدیای فارسی را بفرستید.",
+    "rss": (
+        "لینک خوراک RSS را بفرستید؛ در صورت تمایل تعداد تیترها را هم بعد از آن بنویسید.\n"
+        "مثال: https://example.com/feed 5"
+    ),
+}
 
-• /github عبارت — جستجوی مخزن در گیت‌هاب
-• /github owner/repo — باز کردن منوی یک مخزن
-• /github لینک مخزن — باز کردن منو با لینک github.com
-• /github لینک releases — نمایش مستقیم نسخه‌های انتشار
+QUALITY_ROWS: tuple[tuple[str, ...], ...] = (
+    ("144", "240", "360"),
+    ("480", "720", "1080"),
+    ("best",),
+)
 
-در منوی هر مخزن می‌توانید کد ZIP شاخه پیش‌فرض یا کد منبع هر نسخه را دانلود کنید.
-در بخش نسخه‌ها می‌توانید فایل‌های پیوست هر انتشار را ببینید و دانلود کنید.
-از /gh هم می‌توانید به عنوان میانبر استفاده کنید."""
+INPUT_BUTTONS = {
+    BTN_YT_SEARCH: "yt_search",
+    BTN_YT_VIDEO: "yt_video",
+    BTN_YT_AUDIO: "yt_audio",
+    BTN_WEB_GOOGLE: "search_google",
+    BTN_WEB_DDG: "search_ddg",
+    BTN_TG: "tg",
+    BTN_GITHUB: "github",
+    BTN_DOWNLOAD: "download",
+    BTN_READ: "read",
+    BTN_WIKI: "wiki",
+    BTN_RSS: "rss",
+}
 
 _COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$", re.DOTALL)
 
@@ -163,20 +189,43 @@ def _looks_like_github_ref(text: str) -> bool:
     return "/" in text
 
 
-def _is_page(value: object, low: int, high: int) -> bool:
-    return isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 3 and low <= int(value) <= high
-
-
 def _clean_back(raw: object) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    cid = raw.get("cid")
+    query = raw.get("query")
     page = raw.get("page", 1)
-    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,32}", cid):
+    if not isinstance(query, str):
+        return None
+    normalized = " ".join(query.split())
+    if not normalized or len(normalized) > 300:
         return None
     if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= 10:
         return None
-    return {"cid": cid, "page": page}
+    return {"query": normalized, "page": page}
+
+
+def _clean_ref_name(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value or len(value) > 200 or any(ord(ch) < 33 or ord(ch) == 127 for ch in value):
+        return None
+    return value
+
+
+def _unique_label(base: str, used: set[str]) -> str:
+    label = " ".join(base.split())[:60].strip() or "گزینه"
+    if label in used:
+        counter = 2
+        while True:
+            suffix = f" ({counter})"
+            candidate = label[:60 - len(suffix)].rstrip() + suffix
+            if candidate not in used:
+                label = candidate
+                break
+            counter += 1
+    used.add(label)
+    return label
 
 
 def _parse_command(text: str) -> tuple[str | None, str]:
@@ -273,8 +322,22 @@ class Bot:
         self.manager = manager
         self.services = services
 
-    async def _reply(self, chat_id: int, text: str, *, max_chunks: int = 10) -> None:
-        await self.delivery.send_text(chat_id, text, max_chunks=max_chunks)
+    async def _reply(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        max_chunks: int = 10,
+        rows: Any = MAIN_MENU_ROWS,
+        markup: dict[str, Any] | None = None,
+    ) -> None:
+        if markup is None and rows is not None:
+            markup = reply_keyboard(rows)
+        await self.delivery.send_text(chat_id, text, reply_markup=markup, max_chunks=max_chunks)
+
+    async def _reply_in_session(self, chat_id: int, text: str, session: dict[str, Any] | None) -> None:
+        markup = session_keyboard(session["payload"]) if session is not None else menu_keyboard()
+        await self._reply(chat_id, text, rows=None, markup=markup)
 
     async def drain_pending(self, stop_at: float) -> None:
         while True:
@@ -316,77 +379,147 @@ class Bot:
         if not isinstance(chat_id, int) or isinstance(chat_id, bool):
             return
         text = message.get("text")
-        command, args = _parse_command(text) if isinstance(text, str) else (None, "")
+        command, _ = _parse_command(text) if isinstance(text, str) else (None, "")
         if command == "id":
             await self._reply(
                 chat_id,
                 f"شناسه کاربری شما: {user_id}\nشناسه گفتگو: {chat_id}",
+                rows=None,
             )
             return
         private = _is_private_chat(chat, user_id, chat_id)
         if not private:
             if command in {"start", "help"}:
-                await self._reply(chat_id, "لطفاً ربات را در گفتگوی خصوصی با خودتان استفاده کنید.")
+                await self._reply(chat_id, "لطفاً ربات را در گفتگوی خصوصی با خودتان استفاده کنید.", rows=None)
             return
         if user_id not in self.config.allowed_user_ids:
             await self._reply(
                 chat_id,
                 f"دسترسی شما به این ربات مجاز نیست.\nشناسه کاربری شما: {user_id}\n"
                 "برای دریافت دسترسی، این شناسه را به مدیر ربات بدهید.",
+                rows=None,
             )
             return
         if not isinstance(text, str) or not text.strip():
-            await self._reply(chat_id, "فقط پیام متنی و دستورها پشتیبانی می‌شوند. برای راهنما /help را بفرستید.")
+            await self._reply(chat_id, "فقط پیام متنی پشتیبانی می‌شود. از دکمه‌های منوی پایین استفاده کنید.")
             return
-        if command is None:
-            await self._reply(chat_id, "دستور شناسایی نشد. برای راهنما /help را بفرستید.")
+        label = " ".join(text.strip().splitlines()).strip()
+        if command in {"start", "help"}:
+            self.state.clear_session(user_id, chat_id)
+            await self._reply(chat_id, HELP_TEXT, max_chunks=5)
             return
-        await self._dispatch_command(command, args, update_id, user_id, chat_id)
+        if command is not None:
+            await self._reply(chat_id, "دستورهای متنی غیرفعال شده‌اند؛ از دکمه‌های منوی پایین استفاده کنید.")
+            return
+        if await self._handle_menu_button(label, user_id, chat_id):
+            return
+        session = self.state.get_session(user_id, chat_id)
+        if session is not None:
+            payload = session["payload"]
+            if session["action"] == "input":
+                if await self._handle_input(payload.get("kind"), text.strip(), update_id, user_id, chat_id):
+                    return
+                self.state.clear_session(user_id, chat_id)
+                await self._reply(chat_id, "گزینه‌ای شناسایی نشد. از دکمه‌های منوی پایین استفاده کنید.")
+                return
+            actions = payload.get("actions")
+            op = actions.get(label) if isinstance(actions, dict) else None
+            if isinstance(op, dict):
+                await self._run_action(op, update_id, user_id, chat_id, session)
+                return
+            await self._reply(
+                chat_id,
+                "گزینه نامعتبر است؛ از دکمه‌های منوی پایین استفاده کنید.",
+                rows=None,
+                markup=session_keyboard(payload),
+            )
+            return
+        await self._reply(chat_id, "گزینه‌ای شناسایی نشد. از دکمه‌های منوی پایین استفاده کنید.")
 
-    async def _dispatch_command(
+    async def _handle_menu_button(self, label: str, user_id: int, chat_id: int) -> bool:
+        if label == MENU_HOME:
+            self.state.clear_session(user_id, chat_id)
+            await self._reply(chat_id, HOME_TEXT)
+            return True
+        if label == MENU_HELP:
+            self.state.clear_session(user_id, chat_id)
+            await self._reply(chat_id, HELP_TEXT, max_chunks=5)
+            return True
+        if label == BTN_STATUS:
+            self.state.clear_session(user_id, chat_id)
+            await self._show_status(user_id, chat_id)
+            return True
+        if label == BTN_QUEUE:
+            self.state.clear_session(user_id, chat_id)
+            await self._show_queue(chat_id)
+            return True
+        if label == BTN_CANCEL_JOB:
+            self.state.clear_session(user_id, chat_id)
+            await self._cancel_active(user_id, chat_id)
+            return True
+        if label == BTN_SETTINGS:
+            await self._begin_settings(user_id, chat_id)
+            return True
+        kind = INPUT_BUTTONS.get(label)
+        if kind is not None:
+            await self._begin_input(kind, user_id, chat_id)
+            return True
+        return False
+
+    async def _begin_input(self, kind: str, user_id: int, chat_id: int) -> None:
+        self.state.set_session(user_id=user_id, chat_id=chat_id, action="input", payload={"kind": kind})
+        await self._reply(chat_id, INPUT_PROMPTS[kind])
+
+    async def _begin_settings(self, user_id: int, chat_id: int) -> None:
+        current = self.state.get_quality(user_id)
+        payload = {"kind": "settings", "keyboard": [list(row) for row in QUALITY_ROWS]}
+        self.state.set_session(user_id=user_id, chat_id=chat_id, action="input", payload=payload)
+        text = (
+            f"کیفیت پیش‌فرض ویدیوی یوتیوب: {current}\n"
+            "یکی از کیفیت‌های زیر را از منوی پایین انتخاب کنید؛ "
+            f"کیفیت‌های مجاز: {'، '.join(ALLOWED_QUALITIES)}"
+        )
+        await self._reply(chat_id, text, rows=None, markup=session_keyboard(payload))
+
+    async def _handle_input(
         self,
-        command: str,
-        args: str,
+        kind: object,
+        text: str,
         update_id: int,
         user_id: int,
         chat_id: int,
-    ) -> None:
-        if command in {"start", "help"}:
-            await self._reply(chat_id, HELP_TEXT, max_chunks=5)
-            return
-        if command == "status":
-            await self._cmd_status(user_id, chat_id)
-            return
-        if command == "queue":
-            await self._cmd_queue(chat_id)
-            return
-        if command == "cancel":
-            await self._cmd_cancel(args, user_id, chat_id)
-            return
-        if command == "settings":
-            await self._cmd_settings(args, user_id, chat_id)
-            return
-        if command == "ytsearch":
-            query = " ".join(args.split())
+    ) -> bool:
+        session = self.state.get_session(user_id, chat_id)
+        current_payload = session["payload"] if session is not None else {}
+        if kind == "yt_search":
+            query = " ".join(text.split())
             if not query:
-                await self._reply(chat_id, "استفاده: /ytsearch عبارت")
-                return
+                await self._reply(chat_id, "عبارت جستجو را بفرستید.")
+                return True
             if len(query) > 300:
                 await self._reply(chat_id, "عبارت جستجو بیش از حد طولانی است.")
-                return
-            await self._submit(user_id=user_id, chat_id=chat_id, kind="yt_search", args={"query": query}, update_id=update_id)
-            return
-        if command == "yt":
-            parts = args.split()
+                return True
+            self.state.clear_session(user_id, chat_id)
+            await self._submit(
+                user_id=user_id, chat_id=chat_id, kind="yt_search", args={"query": query}, update_id=update_id
+            )
+            return True
+        if kind == "yt_video":
+            parts = text.split()
             if not parts or len(parts) > 2:
-                await self._reply(chat_id, "استفاده: /yt لینک (کیفیت)\nمثال: /yt https://www.youtube.com/watch?v=example 720")
-                return
+                await self._reply(
+                    chat_id,
+                    "لینک ویدیوی یوتیوب را به همراه کیفیت دلخواه (حداکثر یک کیفیت) بفرستید.\n"
+                    "مثال: https://www.youtube.com/watch?v=example 720",
+                )
+                return True
             try:
                 url = normalize_video_url(parts[0])
                 quality = parse_quality(parts[1]) if len(parts) == 2 else self.state.get_quality(user_id, "480")
             except YouTubeError as exc:
                 await self._reply(chat_id, safe_text(exc.message, limit=500))
-                return
+                return True
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
                 user_id=user_id,
                 chat_id=chat_id,
@@ -394,17 +527,18 @@ class Bot:
                 args={"url": url, "kind": "video", "quality": quality},
                 update_id=update_id,
             )
-            return
-        if command == "audio":
-            parts = args.split()
+            return True
+        if kind == "yt_audio":
+            parts = text.split()
             if len(parts) != 1:
-                await self._reply(chat_id, "استفاده: /audio لینک")
-                return
+                await self._reply(chat_id, "فقط لینک ویدیوی یوتیوب را بفرستید.\nمثال: https://youtu.be/example")
+                return True
             try:
                 url = normalize_video_url(parts[0])
             except YouTubeError as exc:
                 await self._reply(chat_id, safe_text(exc.message, limit=500))
-                return
+                return True
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
                 user_id=user_id,
                 chat_id=chat_id,
@@ -412,16 +546,17 @@ class Bot:
                 args={"url": url, "kind": "audio", "quality": "best"},
                 update_id=update_id,
             )
-            return
-        if command in {"google", "ddg", "search"}:
-            query = " ".join(args.split())
+            return True
+        if kind in {"search_google", "search_ddg"}:
+            query = " ".join(text.split())
             if not query:
-                await self._reply(chat_id, f"استفاده: /{command} عبارت")
-                return
+                await self._reply(chat_id, "عبارت جستجو را بفرستید.")
+                return True
             if len(query) > 300:
                 await self._reply(chat_id, "عبارت جستجو بیش از حد طولانی است.")
-                return
-            engine = "google" if command == "google" else "duckduckgo"
+                return True
+            engine = "google" if kind == "search_google" else "duckduckgo"
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
                 user_id=user_id,
                 chat_id=chat_id,
@@ -429,12 +564,16 @@ class Bot:
                 args={"engine": engine, "query": query},
                 update_id=update_id,
             )
-            return
-        if command == "tg":
-            parts = args.split()
+            return True
+        if kind == "tg":
+            parts = text.split()
             if not parts or len(parts) > 2:
-                await self._reply(chat_id, "استفاده: /tg لینک‌کانال (تعداد)\nمثال: /tg https://t.me/examplechannel 20")
-                return
+                await self._reply(
+                    chat_id,
+                    "لینک کانال عمومی تلگرام و در صورت تمایل تعداد پیام‌ها را بفرستید.\n"
+                    "مثال: https://t.me/examplechannel 20",
+                )
+                return True
             try:
                 url = parse_channel_url(parts[0])
                 count = parse_channel_count(
@@ -444,53 +583,48 @@ class Bot:
                 )
             except TelegramError as exc:
                 await self._reply(chat_id, safe_text(exc.message, limit=500))
-                return
+                return True
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
-                user_id=user_id,
-                chat_id=chat_id,
-                kind="tg",
-                args={"url": url, "count": count},
-                update_id=update_id,
+                user_id=user_id, chat_id=chat_id, kind="tg", args={"url": url, "count": count}, update_id=update_id
             )
-            return
-        if command in {"github", "gh"}:
-            await self._cmd_github(args, user_id, chat_id)
-            return
-        if command in {"download", "read"}:
-            url = _basic_http_url(args)
+            return True
+        if kind == "github":
+            await self._handle_github_input(text, user_id, chat_id)
+            return True
+        if kind in {"download", "read"}:
+            url = _basic_http_url(text)
             if url is None:
-                await self._reply(chat_id, f"استفاده: /{command} لینک معتبر http یا https")
-                return
+                await self._reply(chat_id, "لطفاً یک لینک معتبر http یا https بفرستید.")
+                return True
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
-                user_id=user_id,
-                chat_id=chat_id,
-                kind=command,
-                args={"url": url},
-                update_id=update_id,
+                user_id=user_id, chat_id=chat_id, kind=kind, args={"url": url}, update_id=update_id
             )
-            return
-        if command == "wiki":
-            query = " ".join(args.split())
+            return True
+        if kind == "wiki":
+            query = " ".join(text.split())
             if not query:
-                await self._reply(chat_id, "استفاده: /wiki عبارت")
-                return
+                await self._reply(chat_id, "عبارت مورد جستجو را بفرستید.")
+                return True
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
-                user_id=user_id,
-                chat_id=chat_id,
-                kind="wiki",
-                args={"query": query[:200]},
-                update_id=update_id,
+                user_id=user_id, chat_id=chat_id, kind="wiki", args={"query": query[:200]}, update_id=update_id
             )
-            return
-        if command == "rss":
-            parts = args.split()
+            return True
+        if kind == "rss":
+            parts = text.split()
             if not parts or len(parts) > 2:
-                await self._reply(chat_id, "استفاده: /rss لینک‌خوراک (تعداد)")
-                return
+                await self._reply(
+                    chat_id,
+                    "لینک خوراک RSS و در صورت تمایل تعداد تیترها را بفرستید.\n"
+                    "مثال: https://example.com/feed 5",
+                )
+                return True
             url = _basic_http_url(parts[0])
             if url is None:
                 await self._reply(chat_id, "نشانی خوراک باید یک لینک معتبر http یا https باشد.")
-                return
+                return True
             try:
                 count = parse_count(
                     parts[1] if len(parts) == 2 else None,
@@ -499,7 +633,8 @@ class Bot:
                 )
             except ValueError:
                 await self._reply(chat_id, f"تعداد آیتم‌ها باید بین ۱ تا {self.config.max_rss_entries} باشد.")
-                return
+                return True
+            self.state.clear_session(user_id, chat_id)
             await self._submit(
                 user_id=user_id,
                 chat_id=chat_id,
@@ -507,8 +642,47 @@ class Bot:
                 args={"url": url, "count": count},
                 update_id=update_id,
             )
+            return True
+        if kind == "settings":
+            try:
+                quality = parse_quality(text.strip())
+            except YouTubeError as exc:
+                await self._reply(
+                    chat_id,
+                    safe_text(exc.message, limit=500),
+                    rows=None,
+                    markup=session_keyboard(current_payload) if current_payload else None,
+                )
+                return True
+            self.state.set_quality(user_id, quality)
+            self.state.clear_session(user_id, chat_id)
+            await self._reply(chat_id, f"کیفیت پیش‌فرض ویدیوی یوتیوب به {quality} تغییر کرد.")
+            return True
+        return False
+
+    async def _handle_github_input(self, text: str, user_id: int, chat_id: int) -> None:
+        raw = text.strip()
+        if not raw:
+            await self._reply(chat_id, "عبارت جستجو یا نام مخزن را بفرستید.")
             return
-        await self._reply(chat_id, "دستور ناشناخته است. برای راهنما /help را بفرستید.")
+        if len(raw) > 500:
+            await self._reply(chat_id, "ورودی بیش از حد طولانی است.")
+            return
+        if _looks_like_github_ref(raw):
+            try:
+                ref = parse_repo_ref(raw)
+            except GitHubError as exc:
+                await self._reply(chat_id, safe_text(exc.message, limit=500))
+                return
+            self.state.clear_session(user_id, chat_id)
+            await self._github_open_ref(ref, user_id, chat_id)
+            return
+        query = " ".join(raw.split())
+        if len(query) > 300:
+            await self._reply(chat_id, "عبارت جستجو بیش از حد طولانی است.")
+            return
+        self.state.clear_session(user_id, chat_id)
+        await self._github_search_menu(query, 1, user_id, chat_id)
 
     async def _submit(
         self,
@@ -533,13 +707,14 @@ class Bot:
         if created:
             await self._reply(
                 chat_id,
-                f"درخواست ثبت شد.\nشناسه: {job_id}\nبرای مشاهده وضعیت /status را بفرستید.",
+                f"درخواست ثبت شد.\nشناسه: {job_id}\n"
+                f"برای مشاهده وضعیت، دکمه «{BTN_STATUS}» را از منوی پایین بزنید.",
             )
             return job_id
         await self._reply(chat_id, "این درخواست قبلاً ثبت شده است.")
         return None
 
-    async def _cmd_status(self, user_id: int, chat_id: int) -> None:
+    async def _show_status(self, user_id: int, chat_id: int) -> None:
         active = self.state.active_jobs(user_id, limit=3)
         all_active = self.state.active_jobs(None, limit=max(50, self.config.queue_max + 5))
         queued_ids = [str(job["id"]) for job in all_active if job["status"] == "queued"]
@@ -584,7 +759,7 @@ class Bot:
             result.append(f"پیشرفت: {progress}")
         return result
 
-    async def _cmd_queue(self, chat_id: int) -> None:
+    async def _show_queue(self, chat_id: int) -> None:
         active = self.state.active_jobs(None, limit=max(50, self.config.queue_max + 5))
         if not active:
             await self._reply(chat_id, "صف درخواست‌ها خالی است.")
@@ -602,120 +777,60 @@ class Bot:
         for index, job in enumerate(queued, start=1):
             kind_label = KIND_LABELS.get(str(job["kind"]), "درخواست")
             lines.append(f"{index}. در انتظار: {kind_label} — شناسه {job['id']}")
-        lines.extend(["", "برای لغو درخواست خودتان: /cancel شناسه"])
+        lines.extend(["", f"برای لغو درخواست فعال خود، دکمه «{BTN_CANCEL_JOB}» را از منوی پایین بزنید."])
         await self._reply(chat_id, "\n".join(lines))
 
-    async def _cmd_cancel(self, args: str, user_id: int, chat_id: int) -> None:
-        parts = args.split()
-        if len(parts) > 1:
-            await self._reply(chat_id, "استفاده: /cancel (شناسه)")
-            return
-        target = parts[0] if parts else None
-        if target is not None and (len(target) > 40 or not target.isascii()):
-            await self._reply(chat_id, "شناسه درخواست نامعتبر است.")
-            return
-        status, job_id = self.manager.cancel(user_id, target)
+    async def _cancel_active(self, user_id: int, chat_id: int) -> None:
+        status, job_id = self.manager.cancel(user_id, None)
         if status == "cancelled":
-            await self._reply(chat_id, f"درخواست {job_id} لغو شد.")
+            text = f"درخواست {job_id} لغو شد."
         elif status == "none":
-            await self._reply(chat_id, "درخواست فعالی برای لغو ندارید.")
-        elif status == "missing":
-            await self._reply(chat_id, "درخواستی با این شناسه پیدا نشد.")
+            text = "درخواست فعالی برای لغو ندارید."
         elif status == "done":
-            await self._reply(chat_id, "این درخواست قبلاً تکمیل شده است.")
+            text = "این درخواست قبلاً تکمیل شده است."
         elif status == "failed":
-            await self._reply(chat_id, "این درخواست قبلاً ناموفق بوده است.")
+            text = "این درخواست قبلاً ناموفق بوده است."
         else:
-            await self._reply(chat_id, "این درخواست دیگر فعال نیست.")
+            text = "این درخواست دیگر فعال نیست."
+        await self._reply(chat_id, text)
 
-    async def _cmd_settings(self, args: str, user_id: int, chat_id: int) -> None:
-        value = args.strip()
-        current = self.state.get_quality(user_id)
-        if not value:
-            await self._reply(
-                chat_id,
-                f"کیفیت پیش‌فرض ویدیوی یوتیوب: {current}\n"
-                f"گزینه‌ها: {'، '.join(ALLOWED_QUALITIES)}\n"
-                "برای تغییر مثال: /settings 720",
-            )
-            return
-        try:
-            quality = parse_quality(value)
-        except YouTubeError as exc:
-            await self._reply(chat_id, safe_text(exc.message, limit=500))
-            return
-        self.state.set_quality(user_id, quality)
-        await self._reply(chat_id, f"کیفیت پیش‌فرض ویدیوی یوتیوب به {quality} تغییر کرد.")
+    async def _reply_screen(
+        self,
+        *,
+        user_id: int,
+        chat_id: int,
+        action: str,
+        actions: dict[str, dict[str, Any]],
+        rows: list[list[str]],
+        text: str,
+        max_chunks: int = 10,
+    ) -> None:
+        payload = {"actions": actions, "keyboard": rows}
+        self.state.set_session(user_id=user_id, chat_id=chat_id, action=action, payload=payload)
+        await self._reply(chat_id, text, max_chunks=max_chunks, rows=None, markup=session_keyboard(payload))
 
-    async def _cmd_github(self, args: str, user_id: int, chat_id: int) -> None:
-        raw = args.strip()
-        if not raw:
-            await self._reply(chat_id, GITHUB_HELP, max_chunks=2)
-            return
-        if len(raw) > 500:
-            await self._reply(chat_id, "ورودی بیش از حد طولانی است.")
-            return
-        if _looks_like_github_ref(raw):
-            try:
-                ref = parse_repo_ref(raw)
-            except GitHubError as exc:
-                await self._reply(chat_id, safe_text(exc.message, limit=500))
-                return
-            await self._github_open_ref(ref, user_id, chat_id)
-            return
-        query = " ".join(raw.split())
-        if len(query) > 300:
-            await self._reply(chat_id, "عبارت جستجو بیش از حد طولانی است.")
-            return
-        await self._github_search_menu(query, 1, user_id, chat_id, None)
+    async def _github_failure(
+        self,
+        exc: GitHubError,
+        chat_id: int,
+        *,
+        fallback: dict[str, Any] | None = None,
+    ) -> None:
+        await self._reply_in_session(chat_id, safe_text(exc.message, limit=600), fallback)
 
     async def _github_open_ref(self, ref: RepoRef, user_id: int, chat_id: int) -> None:
         if ref.view == "repo":
-            await self._github_repo_menu(ref.full_name, None, user_id, chat_id, None)
+            await self._github_repo_menu(ref.full_name, None, user_id, chat_id)
             return
         if ref.view == "releases":
-            await self._github_releases_menu(ref.full_name, None, 1, user_id, chat_id, None)
+            await self._github_releases_menu(ref.full_name, 1, user_id, chat_id)
             return
         try:
             release = await self.services.github.get_release_by_tag(ref.full_name, ref.tag or "")
         except GitHubError as exc:
-            await self._reply(chat_id, safe_text(exc.message, limit=500))
+            await self._github_failure(exc, chat_id)
             return
-        repo_cid = self.state.add_choice(
-            user_id=user_id,
-            chat_id=chat_id,
-            kind="gh",
-            value={"repo": ref.full_name, "branch": None, "back": None},
-        )
-        value = self._release_choice_value(ref.full_name, repo_cid, 1, release)
-        rel_cid = self.state.add_choice(user_id=user_id, chat_id=chat_id, kind="gh_release", value=value)
-        await self._github_release_menu(rel_cid, value, user_id, chat_id, None)
-
-    async def _show_gh_menu(
-        self,
-        chat_id: int,
-        message_id: int | None,
-        text: str,
-        keyboard: list[list[dict[str, Any]]],
-    ) -> None:
-        markup: dict[str, Any] = {"inline_keyboard": keyboard}
-        if message_id is not None:
-            try:
-                await self.api.edit_message_text(chat_id, message_id, text, reply_markup=markup)
-                return
-            except BaleError as exc:
-                if exc.code == 401:
-                    raise BotFatalError("bale_auth") from exc
-                if "not modified" in (exc.description or "").lower():
-                    return
-                log.info("menu edit failed; sending a new message: code=%s", exc.code)
-        await self.api.send_message(chat_id, text, reply_markup=markup)
-
-    async def _github_failure(self, exc: GitHubError, chat_id: int, answer: Any) -> None:
-        if answer is not None:
-            await answer(safe_text(exc.message, limit=180), alert=True)
-            return
-        await self.api.send_message(chat_id, safe_text(exc.message, limit=600))
+        await self._github_release_menu(ref.full_name, release, 1, None, user_id, chat_id)
 
     async def _github_search_menu(
         self,
@@ -723,24 +838,25 @@ class Bot:
         page: int,
         user_id: int,
         chat_id: int,
-        message_id: int | None,
-        answer: Any = None,
+        *,
+        fallback: dict[str, Any] | None = None,
     ) -> None:
         try:
             result = await self.services.github.search_repositories(query, page=page, per_page=8)
         except GitHubError as exc:
-            await self._github_failure(exc, chat_id, answer)
+            await self._github_failure(exc, chat_id, fallback=fallback)
             return
-        search_cid = self.state.add_choice(
-            user_id=user_id, chat_id=chat_id, kind="gh_search", value={"query": result.query}
-        )
         header = f"جستجوی گیت‌هاب برای: {safe_text(result.query, limit=200)}"
         if result.total_count:
             header += f"\nصفحه {result.page} — حدود {result.total_count} مخزن پیدا شد"
         else:
             header += f"\nصفحه {result.page}"
         lines = [header, ""]
-        keyboard: list[list[dict[str, Any]]] = []
+        actions: dict[str, dict[str, Any]] = {}
+        rows: list[list[str]] = []
+        used: set[str] = set()
+        safe_query = " ".join(str(result.query).split())[:300]
+        back = _clean_back({"query": safe_query, "page": result.page}) if safe_query else None
         if not result.items:
             lines.append("مخزنی برای این جستجو پیدا نشد. عبارت دیگری را امتحان کنید.")
         else:
@@ -756,47 +872,49 @@ class Bot:
                 if repo.archived:
                     details.append("آرشیو شده")
                 lines.append(" | ".join(details))
-                repo_cid = self.state.add_choice(
-                    user_id=user_id,
-                    chat_id=chat_id,
-                    kind="gh",
-                    value={"repo": repo.full_name, "branch": None, "back": {"cid": search_cid, "page": result.page}},
-                )
-                keyboard.append([{"text": f"{index}. {repo.full_name}"[:60], "callback_data": f"gh:o:{repo_cid}"}])
+                label = _unique_label(f"{index}. {repo.full_name}", used)
+                rows.append([label])
+                actions[label] = {"op": "repo", "repo": repo.full_name, "back": back}
                 lines.append("")
-            lines.append("برای دیدن منوی دانلود هر مخزن، دکمه آن را انتخاب کنید.")
-        nav: list[dict[str, Any]] = []
-        if result.page > 1:
-            nav.append({"text": "صفحه قبل", "callback_data": f"gh:q:{search_cid}:{result.page - 1}"})
-        if result.has_next:
-            nav.append({"text": "صفحه بعد", "callback_data": f"gh:q:{search_cid}:{result.page + 1}"})
+            lines.append("برای دیدن منوی دانلود هر مخزن، دکمه آن را از منوی پایین انتخاب کنید.")
+        nav: list[str] = []
+        if result.page > 1 and safe_query:
+            label = _unique_label("صفحه قبل", used)
+            actions[label] = {"op": "search_page", "query": safe_query, "page": result.page - 1}
+            nav.append(label)
+        if result.has_next and safe_query:
+            label = _unique_label("صفحه بعد", used)
+            actions[label] = {"op": "search_page", "query": safe_query, "page": result.page + 1}
+            nav.append(label)
         if nav:
-            keyboard.append(nav)
-        await self._show_gh_menu(chat_id, message_id, "\n".join(lines), keyboard)
-        if answer is not None:
-            await answer()
+            rows.append(nav)
+        await self._reply_screen(
+            user_id=user_id,
+            chat_id=chat_id,
+            action="gh_search",
+            actions=actions,
+            rows=rows,
+            text="\n".join(lines),
+        )
 
     async def _github_repo_menu(
         self,
         full_name: str,
-        back: dict[str, Any] | None,
+        back: object,
         user_id: int,
         chat_id: int,
-        message_id: int | None,
-        answer: Any = None,
+        *,
+        fallback: dict[str, Any] | None = None,
     ) -> None:
         try:
             repo = await self.services.github.get_repo(full_name)
         except GitHubError as exc:
-            await self._github_failure(exc, chat_id, answer)
+            await self._github_failure(exc, chat_id, fallback=fallback)
+            return
+        if split_full_name(repo.full_name) is None:
+            await self._github_failure(GitHubError("نام مخزن گیت‌هاب نامعتبر است."), chat_id, fallback=fallback)
             return
         stored_back = _clean_back(back)
-        repo_cid = self.state.add_choice(
-            user_id=user_id,
-            chat_id=chat_id,
-            kind="gh",
-            value={"repo": repo.full_name, "branch": repo.default_branch, "back": stored_back},
-        )
         lines = [f"مخزن `{repo.full_name}`", ""]
         lines.append(f"توضیحات: {safe_text(repo.description, limit=200) if repo.description else 'بدون توضیحات'}")
         stats: list[str] = []
@@ -832,64 +950,72 @@ class Bot:
         html_url = safe_url(repo.html_url)
         if html_url:
             lines.append(f"لینک: [مشاهده]({html_url})")
-        lines.extend(["", "یکی از گزینه‌های زیر را انتخاب کنید:"])
+        lines.extend(["", "یکی از گزینه‌های منوی پایین را انتخاب کنید:"])
+        used: set[str] = set()
+        actions: dict[str, dict[str, Any]] = {}
+        rows: list[list[str]] = []
         branch_label = safe_text(repo.default_branch, limit=30)
-        keyboard: list[list[dict[str, Any]]] = [
-            [
-                {
-                    "text": f"دانلود کد ZIP (شاخه {branch_label})"[:64],
-                    "callback_data": f"gh:z:{repo_cid}",
-                    "style": "primary",
-                }
-            ],
-            [{"text": "نسخه‌ها و فایل‌ها", "callback_data": f"gh:l:{repo_cid}:1"}],
-        ]
+        zip_label = _unique_label(f"دانلود کد ZIP (شاخه {branch_label})", used)
+        rows.append([zip_label])
+        actions[zip_label] = {"op": "zip_branch", "repo": repo.full_name, "branch": repo.default_branch}
+        releases_label = _unique_label("نسخه‌ها و فایل‌ها", used)
+        rows.append([releases_label])
+        actions[releases_label] = {"op": "releases", "repo": repo.full_name, "page": 1, "repo_back": stored_back}
         if stored_back is not None:
-            keyboard.append(
-                [{"text": "بازگشت به نتایج", "callback_data": f"gh:q:{stored_back['cid']}:{stored_back['page']}"}]
-            )
-        if html_url:
-            keyboard.append([{"text": "باز کردن در گیت‌هاب", "url": html_url}])
-        await self._show_gh_menu(chat_id, message_id, "\n".join(lines), keyboard)
-        if answer is not None:
-            await answer()
+            back_label = _unique_label("بازگشت به نتایج", used)
+            rows.append([back_label])
+            actions[back_label] = {
+                "op": "search_page",
+                "query": stored_back["query"],
+                "page": stored_back["page"],
+            }
+        await self._reply_screen(
+            user_id=user_id,
+            chat_id=chat_id,
+            action="gh_repo",
+            actions=actions,
+            rows=rows,
+            text="\n".join(lines),
+        )
 
     async def _github_releases_menu(
         self,
         full_name: str,
-        repo_cid: str | None,
         page: int,
         user_id: int,
         chat_id: int,
-        message_id: int | None,
-        answer: Any = None,
+        *,
+        repo_back: object = None,
+        fallback: dict[str, Any] | None = None,
     ) -> None:
         if split_full_name(full_name) is None:
-            await self._github_failure(GitHubError("نام مخزن گیت‌هاب نامعتبر است."), chat_id, answer)
+            await self._github_failure(GitHubError("نام مخزن گیت‌هاب نامعتبر است."), chat_id, fallback=fallback)
+            return
+        if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= 50:
+            await self._reply_in_session(
+                chat_id,
+                "این انتخاب دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید.",
+                None,
+            )
             return
         per_page = 6
         try:
             releases = await self.services.github.list_releases(full_name, page=page, per_page=per_page)
         except GitHubError as exc:
-            await self._github_failure(exc, chat_id, answer)
+            await self._github_failure(exc, chat_id, fallback=fallback)
             return
         has_next = len(releases) == per_page
         if page > 1 and not releases:
-            if answer is not None:
-                await answer("نسخه بیشتری وجود ندارد.")
+            await self._reply_in_session(chat_id, "نسخه بیشتری وجود ندارد.", fallback)
             return
-        if not isinstance(repo_cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,32}", repo_cid):
-            repo_cid = self.state.add_choice(
-                user_id=user_id,
-                chat_id=chat_id,
-                kind="gh",
-                value={"repo": full_name, "branch": None, "back": None},
-            )
+        stored_back = _clean_back(repo_back)
         lines = [f"نسخه‌های انتشار `{full_name}`", f"صفحه {page}", ""]
-        keyboard: list[list[dict[str, Any]]] = []
+        actions: dict[str, dict[str, Any]] = {}
+        rows: list[list[str]] = []
+        used: set[str] = set()
         if not releases:
             lines.append("این مخزن هنوز نسخه انتشار (Release) ندارد.")
-            lines.append("از منوی مخزن می‌توانید کد ZIP شاخه پیش‌فرض را دانلود کنید.")
+            lines.append("از دکمه «بازگشت به مخزن» می‌توانید کد ZIP شاخه پیش‌فرض را دانلود کنید.")
         else:
             for index, release in enumerate(releases, start=1):
                 lines.append(f"{index}. {safe_text(release.title, limit=100)}")
@@ -900,98 +1026,81 @@ class Bot:
                 if release.prerelease:
                     details.append("پیش‌انتشار")
                 lines.append(" | ".join(details))
-                value = self._release_choice_value(full_name, repo_cid, page, release)
-                rel_cid = self.state.add_choice(user_id=user_id, chat_id=chat_id, kind="gh_release", value=value)
-                keyboard.append(
-                    [
-                        {
-                            "text": f"{index}. {safe_text(release.title or release.tag, limit=55)}",
-                            "callback_data": f"gh:d:{rel_cid}",
-                        }
-                    ]
-                )
-            lines.extend(["", "برای دیدن فایل‌ها و دانلود، نسخه مورد نظر را انتخاب کنید."])
-        nav: list[dict[str, Any]] = []
+                label = _unique_label(f"{index}. {safe_text(release.title or release.tag, limit=55)}", used)
+                rows.append([label])
+                actions[label] = {
+                    "op": "release",
+                    "repo": full_name,
+                    "tag": release.tag,
+                    "page": page,
+                    "repo_back": stored_back,
+                }
+            lines.extend(["", "برای دیدن فایل‌ها و دانلود، نسخه مورد نظر را از منوی پایین انتخاب کنید."])
+        nav: list[str] = []
         if page > 1:
-            nav.append({"text": "صفحه قبل", "callback_data": f"gh:l:{repo_cid}:{page - 1}"})
+            label = _unique_label("صفحه قبل", used)
+            actions[label] = {"op": "releases", "repo": full_name, "page": page - 1, "repo_back": stored_back}
+            nav.append(label)
         if has_next:
-            nav.append({"text": "صفحه بعد", "callback_data": f"gh:l:{repo_cid}:{page + 1}"})
+            label = _unique_label("صفحه بعد", used)
+            actions[label] = {"op": "releases", "repo": full_name, "page": page + 1, "repo_back": stored_back}
+            nav.append(label)
         if nav:
-            keyboard.append(nav)
-        keyboard.append([{"text": "بازگشت به مخزن", "callback_data": f"gh:o:{repo_cid}"}])
-        releases_url = safe_url(f"https://github.com/{full_name}/releases")
-        if releases_url:
-            keyboard.append([{"text": "صفحه نسخه‌ها در گیت‌هاب", "url": releases_url}])
-        await self._show_gh_menu(chat_id, message_id, "\n".join(lines), keyboard)
-        if answer is not None:
-            await answer()
-
-    @staticmethod
-    def _release_choice_value(full_name: str, repo_cid: str, page: int, release: Release) -> dict[str, Any]:
-        return {
-            "repo": full_name,
-            "repo_cid": repo_cid,
-            "page": page,
-            "tag": release.tag,
-            "title": release.title,
-            "prerelease": release.prerelease,
-            "published_at": release.published_at,
-            "html_url": release.html_url,
-            "body": release.body[:1200],
-            "assets": [
-                {"name": asset.name, "size": asset.size, "url": asset.download_url}
-                for asset in release.assets[:50]
-            ],
-        }
+            rows.append(nav)
+        back_label = _unique_label("بازگشت به مخزن", used)
+        rows.append([back_label])
+        actions[back_label] = {"op": "repo", "repo": full_name, "back": stored_back}
+        await self._reply_screen(
+            user_id=user_id,
+            chat_id=chat_id,
+            action="gh_releases",
+            actions=actions,
+            rows=rows,
+            text="\n".join(lines),
+        )
 
     async def _github_release_menu(
         self,
-        rel_cid: str,
-        value: dict[str, Any],
+        repo: str,
+        release: Release,
+        page: int,
+        repo_back: object,
         user_id: int,
         chat_id: int,
-        message_id: int | None,
-        answer: Any = None,
+        *,
+        fallback: dict[str, Any] | None = None,
     ) -> None:
-        repo = value.get("repo")
-        tag = value.get("tag")
-        if split_full_name(repo) is None or not isinstance(tag, str) or not tag:
-            await self._github_failure(
-                GitHubError("این انتخاب دیگر معتبر نیست؛ دوباره /github را بفرستید."), chat_id, answer
+        tag = _clean_ref_name(release.tag)
+        if split_full_name(repo) is None or tag is None:
+            await self._reply_in_session(
+                chat_id,
+                "این نسخه دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید.",
+                None,
             )
             return
-        assert isinstance(repo, str)
-        repo_cid = value.get("repo_cid")
-        if not isinstance(repo_cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,32}", repo_cid):
-            repo_cid = ""
-        page = value.get("page")
         if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= 50:
             page = 1
-        title = value.get("title") if isinstance(value.get("title"), str) else ""
-        body = value.get("body") if isinstance(value.get("body"), str) else ""
-        raw_html = value.get("html_url")
-        html_url = safe_url(raw_html if isinstance(raw_html, str) else "") or safe_url(
+        stored_back = _clean_back(repo_back)
+        title = release.title if isinstance(release.title, str) else ""
+        body = release.body if isinstance(release.body, str) else ""
+        html_url = safe_url(release.html_url) or safe_url(
             f"https://github.com/{repo}/releases/tag/{quote(tag, safe='/')}"
         )
         assets: list[dict[str, Any]] = []
-        raw_assets = value.get("assets")
-        if isinstance(raw_assets, list):
-            for item in raw_assets[:50]:
-                if not isinstance(item, dict):
-                    continue
-                name = safe_filename(item.get("name") if isinstance(item.get("name"), str) else "", "")
-                url = validate_asset_url(item.get("url"))
-                if not name or not url:
-                    continue
-                size = item.get("size")
-                size_value = size if isinstance(size, int) and not isinstance(size, bool) else 0
-                assets.append({"name": name, "size": max(0, size_value), "url": url})
+        for item in release.assets[:50]:
+            raw_name = item.name
+            name = safe_filename(raw_name if isinstance(raw_name, str) else "", "")
+            url = validate_asset_url(item.download_url)
+            if not name or not url:
+                continue
+            raw_size = item.size
+            size_value = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else 0
+            assets.append({"name": name, "size": max(0, size_value), "url": url})
         lines = [f"نسخه «{safe_text(title or tag, limit=120)}» از `{repo}`", ""]
         meta = [f"تگ: {safe_text(tag, limit=80)}"]
-        published = value.get("published_at")
-        if isinstance(published, str) and published:
-            meta.append(f"تاریخ انتشار: {safe_text(published[:10], limit=20)}")
-        if value.get("prerelease") is True:
+        if release.published_at:
+            meta.append(f"تاریخ انتشار: {safe_text(release.published_at[:10], limit=20)}")
+        if release.prerelease:
             meta.append("پیش‌انتشار")
         lines.append(" | ".join(meta))
         if html_url:
@@ -999,21 +1108,27 @@ class Bot:
         if body.strip():
             lines.extend(["", "توضیحات:", safe_text(body, limit=700)])
         lines.append("")
-        keyboard: list[list[dict[str, Any]]] = []
+        used: set[str] = set()
+        actions: dict[str, dict[str, Any]] = {}
+        rows: list[list[str]] = []
         if not assets:
             lines.append("این نسخه فایل پیوست ندارد؛ می‌توانید کد منبع همین نسخه را به صورت ZIP دانلود کنید.")
         else:
-            downloadable = [
-                (index, asset) for index, asset in enumerate(assets) if asset["size"] <= self.config.max_file_bytes
-            ]
+            downloadable = [asset for asset in assets if asset["size"] <= self.config.max_file_bytes]
             oversized = len(assets) - len(downloadable)
             lines.append(f"فایل‌های پیوست ({len(assets)}):")
-            for slot, (index, asset) in enumerate(downloadable[:12], start=1):
+            for slot, asset in enumerate(downloadable[:12], start=1):
                 lines.append(f"{slot}. {safe_text(asset['name'], limit=100)} — {format_size(asset['size'])}")
-                label = f"دانلود {asset['name']} ({format_size(asset['size'])})"[:60]
-                keyboard.append(
-                    [{"text": label, "callback_data": f"gh:a:{rel_cid}:{index}", "style": "primary"}]
-                )
+                label = _unique_label(f"دانلود {asset['name']} ({format_size(asset['size'])})", used)
+                rows.append([label])
+                actions[label] = {
+                    "op": "asset",
+                    "repo": repo,
+                    "tag": tag,
+                    "name": asset["name"],
+                    "url": asset["url"],
+                    "size": asset["size"],
+                }
             if len(downloadable) > 12:
                 lines.append(f"و {len(downloadable) - 12} فایل دیگر که برای دیدن آن‌ها به صفحه گیت‌هاب این نسخه بروید.")
             if oversized:
@@ -1023,14 +1138,217 @@ class Bot:
                 )
             if not downloadable:
                 lines.extend(["", "هیچ‌کدام از فایل‌های پیوست قابل دانلود نیست؛ فقط کد منبع قابل دریافت است."])
-        keyboard.append([{"text": "دانلود کد منبع این نسخه (ZIP)", "callback_data": f"gh:s:{rel_cid}"}])
-        if repo_cid:
-            keyboard.append([{"text": "بازگشت به نسخه‌ها", "callback_data": f"gh:l:{repo_cid}:{page}"}])
-        if html_url:
-            keyboard.append([{"text": "باز کردن نسخه در گیت‌هاب", "url": html_url}])
-        await self._show_gh_menu(chat_id, message_id, "\n".join(lines), keyboard)
-        if answer is not None:
-            await answer()
+        zip_label = _unique_label("دانلود کد منبع این نسخه (ZIP)", used)
+        rows.append([zip_label])
+        actions[zip_label] = {"op": "zip_tag", "repo": repo, "tag": tag}
+        back_label = _unique_label("بازگشت به نسخه‌ها", used)
+        rows.append([back_label])
+        actions[back_label] = {"op": "releases", "repo": repo, "page": page, "repo_back": stored_back}
+        await self._reply_screen(
+            user_id=user_id,
+            chat_id=chat_id,
+            action="gh_release",
+            actions=actions,
+            rows=rows,
+            text="\n".join(lines),
+        )
+
+    async def _run_action(
+        self,
+        op: dict[str, Any],
+        update_id: int,
+        user_id: int,
+        chat_id: int,
+        session: dict[str, Any],
+    ) -> None:
+        kind = op.get("op")
+        if kind == "yt":
+            await self._action_yt(op, update_id, user_id, chat_id, session)
+            return
+        if kind == "repo":
+            repo = op.get("repo")
+            if split_full_name(repo) is None:
+                await self._reply_in_session(
+                    chat_id, "این انتخاب دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید.", None
+                )
+                return
+            assert isinstance(repo, str)
+            await self._github_repo_menu(repo, op.get("back"), user_id, chat_id, fallback=session)
+            return
+        if kind == "search_page":
+            back = _clean_back(op)
+            if back is None:
+                await self._reply_in_session(chat_id, "این گزینه دیگر فعال نیست؛ از منوی پایین استفاده کنید.", None)
+                return
+            await self._github_search_menu(back["query"], back["page"], user_id, chat_id, fallback=session)
+            return
+        if kind == "releases":
+            repo = op.get("repo")
+            page = op.get("page")
+            if (
+                split_full_name(repo) is None
+                or not isinstance(page, int)
+                or isinstance(page, bool)
+                or not 1 <= page <= 50
+            ):
+                await self._reply_in_session(
+                    chat_id, "این انتخاب دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید.", None
+                )
+                return
+            assert isinstance(repo, str)
+            await self._github_releases_menu(
+                repo, page, user_id, chat_id, repo_back=op.get("repo_back"), fallback=session
+            )
+            return
+        if kind == "release":
+            repo = op.get("repo")
+            tag = _clean_ref_name(op.get("tag"))
+            page = op.get("page")
+            if (
+                split_full_name(repo) is None
+                or tag is None
+                or not isinstance(page, int)
+                or isinstance(page, bool)
+                or not 1 <= page <= 50
+            ):
+                await self._reply_in_session(
+                    chat_id, "این انتخاب دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید.", None
+                )
+                return
+            assert isinstance(repo, str)
+            try:
+                release = await self.services.github.get_release_by_tag(repo, tag)
+            except GitHubError as exc:
+                await self._github_failure(exc, chat_id, fallback=session)
+                return
+            await self._github_release_menu(
+                repo, release, page, op.get("repo_back"), user_id, chat_id, fallback=session
+            )
+            return
+        if kind in {"zip_branch", "zip_tag"}:
+            repo = op.get("repo")
+            ref = _clean_ref_name(op.get("branch") if kind == "zip_branch" else op.get("tag"))
+            if split_full_name(repo) is None or ref is None:
+                await self._reply_in_session(
+                    chat_id, "این انتخاب دیگر معتبر نیست؛ دوباره منوی مخزن را باز کنید.", None
+                )
+                return
+            assert isinstance(repo, str)
+            if kind == "zip_branch":
+                args = {"repo": repo, "ref_type": "branch", "ref": ref}
+                label = "کد ZIP"
+                title = f"{repo} ({ref})"
+            else:
+                args = {"repo": repo, "ref_type": "tag", "ref": ref}
+                label = "کد ZIP نسخه"
+                title = f"{repo} @ {ref}"
+            await self._enqueue_github_job(
+                update_id=update_id,
+                user_id=user_id,
+                chat_id=chat_id,
+                kind="gh_zip",
+                args=args,
+                label=label,
+                title=title,
+                session=session,
+            )
+            return
+        if kind == "asset":
+            repo = op.get("repo")
+            tag = _clean_ref_name(op.get("tag"))
+            url = validate_asset_url(op.get("url"))
+            raw_name = op.get("name")
+            if (
+                split_full_name(repo) is None
+                or tag is None
+                or not url
+                or not isinstance(raw_name, str)
+                or not raw_name.strip()
+            ):
+                await self._reply_in_session(
+                    chat_id, "این انتخاب دیگر معتبر نیست؛ دوباره منوی نسخه‌ها را باز کنید.", session
+                )
+                return
+            assert isinstance(repo, str)
+            raw_size = op.get("size")
+            size = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else 0
+            if size > self.config.max_file_bytes:
+                await self._reply_in_session(chat_id, "حجم این فایل از سقف مجاز دانلود بیشتر است.", session)
+                return
+            name = safe_filename(raw_name, "release-asset.bin")
+            await self._enqueue_github_job(
+                update_id=update_id,
+                user_id=user_id,
+                chat_id=chat_id,
+                kind="gh_asset",
+                args={"repo": repo, "tag": tag, "name": name, "url": url, "size": max(0, size)},
+                label="فایل انتشار",
+                title=f"{name} ({repo} @ {tag})",
+                session=session,
+            )
+            return
+        await self._reply_in_session(chat_id, "این گزینه دیگر فعال نیست؛ از منوی پایین استفاده کنید.", None)
+
+    async def _action_yt(
+        self,
+        op: dict[str, Any],
+        update_id: int,
+        user_id: int,
+        chat_id: int,
+        session: dict[str, Any],
+    ) -> None:
+        cid = op.get("cid")
+        mode = op.get("mode")
+        if not isinstance(cid, str) or mode not in {"v", "a"}:
+            await self._reply_in_session(chat_id, "این گزینه دیگر فعال نیست؛ از منوی پایین استفاده کنید.", session)
+            return
+        choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
+        if choice is None or choice.get("kind") != "yt":
+            await self._reply_in_session(
+                chat_id,
+                "این انتخاب منقضی شده است؛ دوباره «جستجوی یوتیوب» را از منوی پایین بزنید.",
+                session,
+            )
+            return
+        value = choice.get("value") if isinstance(choice.get("value"), dict) else {}
+        stored_url = value.get("url")
+        try:
+            if not isinstance(stored_url, str):
+                raise YouTubeError("نشانی ویدیو نامعتبر است.")
+            url = normalize_video_url(stored_url)
+        except YouTubeError:
+            self.state.delete_choice(cid)
+            await self._reply_in_session(
+                chat_id,
+                "این انتخاب دیگر معتبر نیست؛ دوباره «جستجوی یوتیوب» را از منوی پایین بزنید.",
+                session,
+            )
+            return
+        kind = "video" if mode == "v" else "audio"
+        quality = self.state.get_quality(user_id, "480") if kind == "video" else "best"
+        try:
+            job_id, created = self.manager.enqueue(
+                user_id=user_id,
+                chat_id=chat_id,
+                kind="youtube",
+                args={"url": url, "kind": kind, "quality": quality},
+                source_update_id=update_id,
+            )
+        except QueueError as exc:
+            await self._reply_in_session(chat_id, safe_text(exc.message, limit=500), session)
+            return
+        self.state.delete_choice(cid)
+        if not created:
+            await self._reply_in_session(chat_id, "این درخواست قبلاً ثبت شده است.", session)
+            return
+        label = "ویدیو" if kind == "video" else "صدا"
+        title = safe_text(value.get("title") or "ویدیوی یوتیوب", limit=200)
+        await self._reply_in_session(
+            chat_id,
+            f"دانلود {label} ثبت شد: {title}\nشناسه: {job_id}\n"
+            f"برای مشاهده وضعیت، دکمه «{BTN_STATUS}» را از منوی پایین بزنید.",
+            session,
+        )
 
     async def _enqueue_github_job(
         self,
@@ -1042,7 +1360,7 @@ class Bot:
         args: dict[str, Any],
         label: str,
         title: str,
-        answer: Any,
+        session: dict[str, Any] | None,
     ) -> None:
         try:
             job_id, created = self.manager.enqueue(
@@ -1053,173 +1371,17 @@ class Bot:
                 source_update_id=update_id,
             )
         except QueueError as exc:
-            await answer(safe_text(exc.message, limit=180), alert=True)
-            await self._reply(chat_id, safe_text(exc.message, limit=500))
+            await self._reply_in_session(chat_id, safe_text(exc.message, limit=500), session)
             return
         if not created:
-            await answer("این درخواست قبلاً ثبت شده است.")
+            await self._reply_in_session(chat_id, "این درخواست قبلاً ثبت شده است.", session)
             return
-        await answer("دانلود در صف قرار گرفت.")
-        await self._reply(
+        await self._reply_in_session(
             chat_id,
             f"دانلود {label} ثبت شد: {safe_text(title, limit=200)}\n"
-            f"شناسه: {job_id}\nبرای مشاهده وضعیت /status را بفرستید.",
+            f"شناسه: {job_id}\nبرای مشاهده وضعیت، دکمه «{BTN_STATUS}» را از منوی پایین بزنید.",
+            session,
         )
-
-    async def _handle_github_callback(
-        self,
-        update_id: int,
-        parts: list[str],
-        user_id: int,
-        chat_id: int,
-        message_id: int | None,
-        answer: Any,
-    ) -> None:
-        if len(parts) not in {3, 4}:
-            await answer("این دکمه دیگر فعال نیست.", alert=True)
-            return
-        op, cid = parts[1], parts[2]
-        extra = parts[3] if len(parts) == 4 else None
-        if not cid or len(cid) > 32:
-            await answer("این دکمه دیگر فعال نیست.", alert=True)
-            return
-        expired = "این انتخاب منقضی شده است؛ دوباره /github را بفرستید."
-        if op == "q":
-            if extra is None or not _is_page(extra, 1, 10):
-                await answer("این دکمه دیگر فعال نیست.", alert=True)
-                return
-            choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
-            value = choice.get("value") if choice and choice.get("kind") == "gh_search" else None
-            query = value.get("query") if isinstance(value, dict) else None
-            if not isinstance(query, str) or not query:
-                await answer(expired, alert=True)
-                return
-            await self._github_search_menu(query, int(extra), user_id, chat_id, message_id, answer)
-            return
-        if op == "o":
-            if extra is not None:
-                await answer("این دکمه دیگر فعال نیست.", alert=True)
-                return
-            choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
-            value = choice.get("value") if choice and choice.get("kind") == "gh" else None
-            repo = value.get("repo") if isinstance(value, dict) else None
-            if split_full_name(repo) is None:
-                await answer(expired, alert=True)
-                return
-            assert isinstance(repo, str)
-            await self._github_repo_menu(repo, _clean_back(value.get("back")), user_id, chat_id, message_id, answer)
-            return
-        if op == "l":
-            if extra is None or not _is_page(extra, 1, 50):
-                await answer("این دکمه دیگر فعال نیست.", alert=True)
-                return
-            choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
-            value = choice.get("value") if choice and choice.get("kind") == "gh" else None
-            repo = value.get("repo") if isinstance(value, dict) else None
-            if split_full_name(repo) is None:
-                await answer(expired, alert=True)
-                return
-            assert isinstance(repo, str)
-            await self._github_releases_menu(repo, cid, int(extra), user_id, chat_id, message_id, answer)
-            return
-        if op == "d":
-            if extra is not None:
-                await answer("این دکمه دیگر فعال نیست.", alert=True)
-                return
-            choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
-            value = choice.get("value") if choice and choice.get("kind") == "gh_release" else None
-            if not isinstance(value, dict):
-                await answer(expired, alert=True)
-                return
-            await self._github_release_menu(cid, value, user_id, chat_id, message_id, answer)
-            return
-        if op == "z":
-            if extra is not None:
-                await answer("این دکمه دیگر فعال نیست.", alert=True)
-                return
-            choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
-            value = choice.get("value") if choice and choice.get("kind") == "gh" else None
-            repo = value.get("repo") if isinstance(value, dict) else None
-            branch = value.get("branch") if isinstance(value, dict) else None
-            if (
-                split_full_name(repo) is None
-                or not isinstance(branch, str)
-                or not branch
-                or len(branch) > 200
-            ):
-                await answer("این انتخاب دیگر معتبر نیست؛ دوباره منوی مخزن را باز کنید.", alert=True)
-                return
-            assert isinstance(repo, str)
-            await self._enqueue_github_job(
-                update_id=update_id,
-                user_id=user_id,
-                chat_id=chat_id,
-                kind="gh_zip",
-                args={"repo": repo, "ref_type": "branch", "ref": branch},
-                label="کد ZIP",
-                title=f"{repo} ({branch})",
-                answer=answer,
-            )
-            return
-        if op in {"s", "a"}:
-            choice = self.state.get_choice(cid, user_id=user_id, chat_id=chat_id)
-            value = choice.get("value") if choice and choice.get("kind") == "gh_release" else None
-            if not isinstance(value, dict):
-                await answer(expired, alert=True)
-                return
-            repo = value.get("repo")
-            tag = value.get("tag")
-            if split_full_name(repo) is None or not isinstance(tag, str) or not tag:
-                await answer(expired, alert=True)
-                return
-            assert isinstance(repo, str)
-            if op == "s":
-                if extra is not None:
-                    await answer("این دکمه دیگر فعال نیست.", alert=True)
-                    return
-                await self._enqueue_github_job(
-                    update_id=update_id,
-                    user_id=user_id,
-                    chat_id=chat_id,
-                    kind="gh_zip",
-                    args={"repo": repo, "ref_type": "tag", "ref": tag},
-                    label="کد ZIP نسخه",
-                    title=f"{repo} @ {tag}",
-                    answer=answer,
-                )
-                return
-            if extra is None or not _is_page(extra, 0, 49):
-                await answer("این دکمه دیگر فعال نیست.", alert=True)
-                return
-            raw_assets = value.get("assets")
-            index = int(extra)
-            asset = raw_assets[index] if isinstance(raw_assets, list) and index < len(raw_assets) else None
-            if not isinstance(asset, dict):
-                await answer(expired, alert=True)
-                return
-            url = validate_asset_url(asset.get("url"))
-            raw_name = asset.get("name")
-            if not url or not isinstance(raw_name, str) or not raw_name.strip():
-                await answer("این انتخاب دیگر معتبر نیست؛ دوباره منوی نسخه‌ها را باز کنید.", alert=True)
-                return
-            raw_size = asset.get("size")
-            size = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else 0
-            if size > self.config.max_file_bytes:
-                await answer("حجم این فایل از سقف مجاز دانلود بیشتر است.", alert=True)
-                return
-            name = safe_filename(raw_name, "release-asset.bin")
-            await self._enqueue_github_job(
-                update_id=update_id,
-                user_id=user_id,
-                chat_id=chat_id,
-                kind="gh_asset",
-                args={"repo": repo, "tag": tag, "name": name, "url": url, "size": max(0, size)},
-                label="فایل انتشار",
-                title=f"{name} ({repo} @ {tag})",
-                answer=answer,
-            )
-            return
-        await answer("این دکمه دیگر فعال نیست.", alert=True)
 
     async def handle_callback(self, update_id: int, callback: dict[str, Any]) -> None:
         callback_id = callback.get("id")
@@ -1246,57 +1408,7 @@ class Bot:
         if user_id not in self.config.allowed_user_ids:
             await answer("دسترسی شما مجاز نیست.", alert=True)
             return
-        data = callback.get("data")
-        raw_message_id = message.get("message_id")
-        message_id = raw_message_id if isinstance(raw_message_id, int) and not isinstance(raw_message_id, bool) else None
-        parts = data.split(":") if isinstance(data, str) and data and len(data.encode("utf-8")) <= 64 else []
-        if parts and parts[0] == "gh":
-            await self._handle_github_callback(update_id, parts, user_id, chat_id, message_id, answer)
-            return
-        if len(parts) != 3 or parts[0] != "yt" or parts[2] not in {"v", "a"}:
-            await answer("این دکمه دیگر فعال نیست.", alert=True)
-            return
-        choice_id, mode = parts[1], parts[2]
-        choice = self.state.get_choice(choice_id, user_id=user_id, chat_id=chat_id)
-        if choice is None or choice.get("kind") != "yt":
-            await answer("این انتخاب منقضی شده است؛ دوباره /ytsearch بفرستید.", alert=True)
-            return
-        value = choice.get("value") if isinstance(choice.get("value"), dict) else {}
-        stored_url = value.get("url")
-        try:
-            if not isinstance(stored_url, str):
-                raise YouTubeError("نشانی ویدیو نامعتبر است.")
-            url = normalize_video_url(stored_url)
-        except YouTubeError:
-            self.state.delete_choice(choice_id)
-            await answer("این انتخاب دیگر معتبر نیست؛ دوباره /ytsearch بفرستید.", alert=True)
-            return
-        kind = "video" if mode == "v" else "audio"
-        quality = self.state.get_quality(user_id, "480") if kind == "video" else "best"
-        try:
-            job_id, created = self.manager.enqueue(
-                user_id=user_id,
-                chat_id=chat_id,
-                kind="youtube",
-                args={"url": url, "kind": kind, "quality": quality},
-                source_update_id=update_id,
-            )
-        except QueueError as exc:
-            message_text = safe_text(exc.message, limit=500)
-            await answer(safe_text(exc.message, limit=180), alert=True)
-            await self._reply(chat_id, message_text)
-            return
-        self.state.delete_choice(choice_id)
-        if not created:
-            await answer("این درخواست قبلاً ثبت شده است.")
-            return
-        await answer("دانلود در صف قرار گرفت.")
-        label = "ویدیو" if kind == "video" else "صدا"
-        title = safe_text(value.get("title") or "ویدیوی یوتیوب", limit=200)
-        await self._reply(
-            chat_id,
-            f"دانلود {label} ثبت شد: {title}\nشناسه: {job_id}\nبرای مشاهده وضعیت /status را بفرستید.",
-        )
+        await answer("این دکمه دیگر فعال نیست؛ از دکمه‌های منوی پایین استفاده کنید.", alert=True)
 
 
 async def _retry_sleep(seconds: float, stop_at: float) -> None:
@@ -1350,7 +1462,7 @@ async def run_bot(
             log.error("Bale startup failed: code=%s", exc.code)
             return EXIT_FATAL if exc.code in {401, 403} else EXIT_TRANSIENT
         with contextlib.suppress(BaleError):
-            await api.set_commands(COMMANDS)
+            await api.delete_commands()
 
         for attempt in range(2):
             try:

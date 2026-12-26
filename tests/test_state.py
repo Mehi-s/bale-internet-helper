@@ -196,3 +196,36 @@ def test_quality_settings(state: State) -> None:
     state.set_quality(1, "1080")
     assert state.get_quality(1) == "1080"
     assert state.get_quality(2) == "480"
+
+
+def test_sessions_store_payload_and_expire(tmp_path: Path, clock: Clock) -> None:
+    state = State(tmp_path / "state.db", clock=clock)
+    try:
+        assert state.get_session(1, 1) is None
+        state.set_session(user_id=1, chat_id=1, action="input", payload={"kind": "yt_search"})
+        session = state.get_session(1, 1)
+        assert session == {"action": "input", "payload": {"kind": "yt_search"}}
+        assert state.get_session(1, 2) is None
+        state.set_session(user_id=1, chat_id=1, action="gh_search", payload={"actions": {}, "keyboard": []})
+        assert state.get_session(1, 1) == {"action": "gh_search", "payload": {"actions": {}, "keyboard": []}}
+        state.clear_session(1, 1)
+        assert state.get_session(1, 1) is None
+        state.set_session(user_id=2, chat_id=2, action="input")
+        assert state.get_session(2, 2) == {"action": "input", "payload": {}}
+        state.clock.value += 86401
+        assert state.get_session(2, 2) is None
+    finally:
+        state.close()
+
+
+def test_session_invalid_payload_is_ignored(tmp_path: Path) -> None:
+    state = State(tmp_path / "state.db")
+    try:
+        with state.db:
+            state.db.execute(
+                "INSERT INTO sessions(user_id, chat_id, action, payload, updated) VALUES(1, 1, 'x', ?, ?)",
+                ("not-json", state.clock()),
+            )
+        assert state.get_session(1, 1) is None
+    finally:
+        state.close()

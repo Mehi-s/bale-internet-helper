@@ -72,6 +72,13 @@ class State:
                     user_id INTEGER PRIMARY KEY,
                     quality TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    user_id INTEGER PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
+                    action TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    updated REAL NOT NULL
+                );
                 """
             )
             self.db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema', '1')")
@@ -362,3 +369,41 @@ class State:
                 "ON CONFLICT(user_id) DO UPDATE SET quality=excluded.quality",
                 (user_id, quality),
             )
+
+    def set_session(
+        self,
+        *,
+        user_id: int,
+        chat_id: int,
+        action: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        now = self.clock()
+        encoded = json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":"))
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE updated<?", (now - 86400,))
+            self.db.execute(
+                "INSERT INTO sessions(user_id, chat_id, action, payload, updated) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id, action=excluded.action, "
+                "payload=excluded.payload, updated=excluded.updated",
+                (user_id, chat_id, action, encoded, now),
+            )
+
+    def get_session(self, user_id: int, chat_id: int) -> dict[str, Any] | None:
+        row = self.db.execute(
+            "SELECT action, payload, updated FROM sessions WHERE user_id=? AND chat_id=?",
+            (user_id, chat_id),
+        ).fetchone()
+        if row is None or float(row["updated"]) <= self.clock() - 86400:
+            return None
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            payload = {}
+        return {"action": str(row["action"]), "payload": payload}
+
+    def clear_session(self, user_id: int, chat_id: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE user_id=? AND chat_id=?", (user_id, chat_id))

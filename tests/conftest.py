@@ -45,7 +45,7 @@ class FakeAPI:
         self.messages: list[MessageCall] = []
         self.media: list[MediaCall] = []
         self.callbacks: list[tuple[str, str | None, bool]] = []
-        self.commands: Any = None
+        self.commands_deleted = False
         self.started = False
         self.closed = False
         self.get_updates_calls: list[tuple[int | None, int]] = []
@@ -53,7 +53,7 @@ class FakeAPI:
         self.get_me_error: Exception | None = None
         self.get_updates_error: Exception | None = None
         self.update_provider: Any = None
-        self.set_commands_error: Exception | None = None
+        self.delete_commands_error: Exception | None = None
         self.answer_error: Exception | None = None
         self.edits: list[EditCall] = []
         self.edit_error: Exception | None = None
@@ -69,10 +69,10 @@ class FakeAPI:
             raise self.get_me_error
         return self.get_me_result
 
-    async def set_commands(self, commands: Any) -> None:
-        if self.set_commands_error is not None:
-            raise self.set_commands_error
-        self.commands = commands
+    async def delete_commands(self) -> None:
+        if self.delete_commands_error is not None:
+            raise self.delete_commands_error
+        self.commands_deleted = True
 
     async def get_updates(self, offset: int | None, *, timeout: int = 25) -> list[dict[str, Any]]:
         self.get_updates_calls.append((offset, timeout))

@@ -398,12 +398,23 @@ async def test_yt_search_job_builds_keyboard_and_choices(env: Env) -> None:
     assert f"لینک: [مشاهده]({url})" in text
     assert "2. Second" in text
     assert "مدت: نامشخص" in text
-    assert "برای دانلود، دکمه ویدیو یا صدا را بزنید." in text
-    keyboard = message.reply_markup["inline_keyboard"]
-    assert len(keyboard) == 2
+    assert "برای دانلود، دکمه ویدیو یا صدا را از منوی پایین انتخاب کنید." in text
+    keyboard = message.reply_markup["keyboard"]
+    assert len(keyboard) == 3
     assert [button["text"] for button in keyboard[0]] == ["ویدیو 1", "صدا 1"]
-    choice_id = keyboard[0][0]["callback_data"].split(":")[1]
-    assert keyboard[0][1]["callback_data"] == f"yt:{choice_id}:a"
+    assert [button["text"] for button in keyboard[1]] == ["ویدیو 2", "صدا 2"]
+    assert keyboard[2] == [{"text": "منوی اصلی"}]
+    session = env.state.get_session(1001, 1001)
+    assert session is not None
+    assert session["action"] == "yt_results"
+    assert session["payload"]["keyboard"] == [
+        ["ویدیو 1", "صدا 1"],
+        ["ویدیو 2", "صدا 2"],
+    ]
+    first_action = session["payload"]["actions"]["ویدیو 1"]
+    choice_id = first_action["cid"]
+    assert first_action == {"op": "yt", "cid": choice_id, "mode": "v"}
+    assert session["payload"]["actions"]["صدا 1"] == {"op": "yt", "cid": choice_id, "mode": "a"}
     choice = env.state.get_choice(choice_id, user_id=1001, chat_id=1001)
     assert choice is not None
     assert (choice["id"], choice["kind"], choice["value"]) == (

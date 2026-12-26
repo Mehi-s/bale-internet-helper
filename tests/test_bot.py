@@ -15,18 +15,17 @@ from bale_bot import __main__ as main_module
 from bale_bot import bot as bot_module
 from bale_bot.api import BaleError
 from bale_bot.bot import (
-    COMMANDS,
     EXIT_CONFIG,
     EXIT_FATAL,
     EXIT_OK,
     EXIT_TRANSIENT,
-    GITHUB_HELP,
     HELP_TEXT,
+    HOME_TEXT,
     Bot,
     BotFatalError,
     _basic_http_url,
     _clean_back,
-    _is_page,
+    _clean_ref_name,
     _is_private_chat,
     _looks_like_github_ref,
     _parse_command,
@@ -35,6 +34,30 @@ from bale_bot.bot import (
 )
 from bale_bot.delivery import Delivery
 from bale_bot.jobs import JobManager, Services
+from bale_bot.menu import (
+    BTN_CANCEL_JOB,
+    BTN_DOWNLOAD,
+    BTN_GITHUB,
+    BTN_QUEUE,
+    BTN_READ,
+    BTN_RSS,
+    BTN_SETTINGS,
+    BTN_STATUS,
+    BTN_TG,
+    BTN_WEB_DDG,
+    BTN_WEB_GOOGLE,
+    BTN_WIKI,
+    BTN_YT_AUDIO,
+    BTN_YT_SEARCH,
+    BTN_YT_VIDEO,
+    MAIN_MENU_ROWS,
+    MENU_HELP,
+    MENU_HOME,
+    menu_keyboard,
+    reply_keyboard,
+    session_keyboard,
+    session_rows,
+)
 from bale_bot.services.github import (
     GitHubError,
     GitHubService,
@@ -104,8 +127,17 @@ class BotEnv:
         await self.bot.handle_message(uid, message)
         return uid
 
+    async def press(self, label: str, **kwargs: Any) -> int:
+        return await self.send(label, **kwargs)
+
+    def last_message(self):
+        return self.api.messages[-1]
+
     def last(self) -> str:
         return self.api.texts[-1]
+
+    def last_rows(self) -> list[list[str]]:
+        return markup_rows(self.last_message())
 
     def last_job(self, user: int = 1001) -> dict[str, Any]:
         return self.state.recent_jobs(user, limit=1)[0]
@@ -117,12 +149,32 @@ class BotEnv:
         else:
             self.state.fail_job(job_id, error)
 
+    def set_actions(self, action: str, actions: dict[str, dict[str, Any]]) -> None:
+        rows = [[label] for label in actions]
+        self.state.set_session(
+            user_id=1001,
+            chat_id=1001,
+            action=action,
+            payload={"actions": actions, "keyboard": rows},
+        )
+
 
 @pytest.fixture
 def env(make_config: Any):
     environment = BotEnv(make_config)
     yield environment
     environment.state.close()
+
+
+def markup_rows(message_call: Any) -> list[list[str]]:
+    assert message_call.reply_markup is not None
+    keyboard = message_call.reply_markup.get("keyboard")
+    assert isinstance(keyboard, list)
+    return [[button["text"] for button in row] for row in keyboard]
+
+
+def assert_main_menu(message_call: Any) -> None:
+    assert message_call.reply_markup == menu_keyboard()
 
 
 def test_parse_command() -> None:
@@ -170,13 +222,31 @@ def test_is_private_chat() -> None:
     assert _is_private_chat({"type": ""}, 1, 2) is False
 
 
-def test_help_text_is_markdown_safe_and_commands_unique() -> None:
+def test_help_text_is_markdown_safe_and_lists_menu_buttons() -> None:
     for char in "*_`[]":
         assert char not in HELP_TEXT
-    names = [name for name, _ in COMMANDS]
-    assert len(names) == len(set(names))
-    assert names[:5] == ["start", "help", "id", "ytsearch", "yt"]
-    assert all(desc and "*" not in desc and "_" not in desc for _, desc in COMMANDS)
+    for label in MAIN_MENU_ROWS[0] + MAIN_MENU_ROWS[1] + MAIN_MENU_ROWS[2]:
+        assert label in HELP_TEXT or label == MENU_HOME
+    assert "Owner" not in HELP_TEXT and "owner/repo" in HELP_TEXT
+    assert "/id" in HELP_TEXT
+
+
+def test_menu_keyboard_helpers() -> None:
+    menu = menu_keyboard()
+    assert menu["keyboard"][0] == [{"text": BTN_YT_SEARCH}, {"text": BTN_YT_VIDEO}]
+    assert set(menu["keyboard"][-1][0]) == {"text"}
+    assert menu["keyboard"][-1] == [{"text": MENU_HOME}]
+    assert reply_keyboard([["a", "", "  ", 5], ["b"]]) == {"keyboard": [[{"text": "a"}], [{"text": "b"}]]}
+    assert session_rows(None) == []
+    assert session_rows({"keyboard": "junk"}) == []
+    assert session_rows({"keyboard": [["x", 1], "junk", [], ["y"]]}) == [["x"], ["y"]]
+    assert session_rows({"keyboard": [["x"]]}) == [["x"]]
+    assert session_keyboard({"keyboard": [["x"]]}) == {
+        "keyboard": [[{"text": "x"}], [{"text": MENU_HOME}]]
+    }
+    assert session_keyboard({"keyboard": [[MENU_HOME], ["x"]]}) == {
+        "keyboard": [[{"text": MENU_HOME}], [{"text": "x"}]]
+    }
 
 
 def test_build_services_wires_config(make_config: Any) -> None:
@@ -258,8 +328,10 @@ def test_build_services_uses_web_preview_without_telegram_credentials(make_confi
 async def test_id_works_before_auth_and_in_any_chat(env: BotEnv) -> None:
     await env.send("/id", user=555, chat=-100, chat_type="group")
     assert env.last() == "شناسه کاربری شما: 555\nشناسه گفتگو: -100"
+    assert env.last_message().reply_markup is None
     await env.send("/id@bot", user=1001)
     assert env.last() == "شناسه کاربری شما: 1001\nشناسه گفتگو: 1001"
+    assert env.last_message().reply_markup is None
 
 
 async def test_invalid_sender_or_chat_is_ignored(env: BotEnv) -> None:
@@ -273,10 +345,11 @@ async def test_invalid_sender_or_chat_is_ignored(env: BotEnv) -> None:
 async def test_non_private_chat_only_answers_start_help(env: BotEnv) -> None:
     await env.send("/start", user=1001, chat=-100, chat_type="group")
     assert env.last() == "لطفاً ربات را در گفتگوی خصوصی با خودتان استفاده کنید."
+    assert env.last_message().reply_markup is None
     await env.send("/help@bot", user=1001, chat=-100, chat_type="group")
     assert env.last() == "لطفاً ربات را در گفتگوی خصوصی با خودتان استفاده کنید."
     await env.send("/status", user=1001, chat=-100, chat_type="group")
-    await env.send("/ytsearch x", user=555, chat=-100, chat_type="supergroup")
+    await env.send(BTN_YT_SEARCH, user=555, chat=-100, chat_type="supergroup")
     await env.send("hello", user=1001, chat=-100, chat_type="group")
     assert len(env.api.messages) == 2
 
@@ -287,48 +360,82 @@ async def test_unauthorized_private_user_gets_id_message(env: BotEnv) -> None:
     assert "دسترسی شما به این ربات مجاز نیست." in text
     assert "شناسه کاربری شما: 555" in text
     assert "به مدیر ربات بدهید" in text
-    await env.send("/ytsearch python", user=555)
+    assert env.last_message().reply_markup is None
+    await env.send(BTN_YT_SEARCH, user=555)
     assert len(env.api.messages) == 2
     assert env.state.recent_jobs(555, limit=1) == []
 
 
-async def test_authorized_private_non_text_and_no_command(env: BotEnv) -> None:
+async def test_authorized_private_non_text_and_unknown_text(env: BotEnv) -> None:
     await env.bot.handle_message(1, {"from": {"id": 1001}, "chat": {"id": 1001, "type": "private"}})
-    assert env.last() == "فقط پیام متنی و دستورها پشتیبانی می‌شوند. برای راهنما /help را بفرستید."
+    assert env.last() == "فقط پیام متنی پشتیبانی می‌شود. از دکمه‌های منوی پایین استفاده کنید."
+    assert_main_menu(env.last_message())
     await env.send("   ")
-    assert env.last() == "فقط پیام متنی و دستورها پشتیبانی می‌شوند. برای راهنما /help را بفرستید."
+    assert env.last() == "فقط پیام متنی پشتیبانی می‌شود. از دکمه‌های منوی پایین استفاده کنید."
     await env.send("سلام")
-    assert env.last() == "دستور شناسایی نشد. برای راهنما /help را بفرستید."
+    assert env.last() == "گزینه‌ای شناسایی نشد. از دکمه‌های منوی پایین استفاده کنید."
+    assert_main_menu(env.last_message())
     await env.send("/unknown")
-    assert env.last() == "دستور ناشناخته است. برای راهنما /help را بفرستید."
+    assert env.last() == "دستورهای متنی غیرفعال شده‌اند؛ از دکمه‌های منوی پایین استفاده کنید."
+    assert_main_menu(env.last_message())
 
 
-async def test_start_and_help_reply_help(env: BotEnv) -> None:
+async def test_start_help_and_home_menu_buttons(env: BotEnv) -> None:
     await env.send("/start")
     assert env.last() == HELP_TEXT
+    assert_main_menu(env.last_message())
     await env.send("/help@test_bot")
     assert env.last() == HELP_TEXT
+    await env.press(MENU_HELP)
+    assert env.last() == HELP_TEXT
+    await env.press(BTN_YT_SEARCH)
+    assert env.state.get_session(1001, 1001)["action"] == "input"
+    await env.press(MENU_HOME)
+    assert env.last() == HOME_TEXT
+    assert env.state.get_session(1001, 1001) is None
+    assert_main_menu(env.last_message())
 
 
-async def test_empty_status_queue_cancel_settings(env: BotEnv) -> None:
-    await env.send("/status")
+async def test_status_queue_cancel_and_settings_via_menu(env: BotEnv) -> None:
+    await env.press(BTN_STATUS)
     assert "درخواست فعالی ندارید." in env.last()
     assert "وضعیت کلی صف: در انتظار 0 | در حال اجرا 0" in env.last()
-    await env.send("/queue")
+    assert_main_menu(env.last_message())
+    await env.press(BTN_QUEUE)
     assert env.last() == "صف درخواست‌ها خالی است."
-    await env.send("/cancel")
+    assert_main_menu(env.last_message())
+    await env.press(BTN_CANCEL_JOB)
     assert env.last() == "درخواست فعالی برای لغو ندارید."
-    await env.send("/settings")
+
+    await env.press(BTN_SETTINGS)
     assert "480" in env.last()
-    assert "برای تغییر مثال: /settings 720" in env.last()
-    await env.send("/settings 720p")
+    assert "برای تغییر" not in env.last()
+    assert env.last_rows() == [["144", "240", "360"], ["480", "720", "1080"], ["best"], [MENU_HOME]]
+    session = env.state.get_session(1001, 1001)
+    assert session is not None
+    assert session["action"] == "input"
+    assert session["payload"] == {
+        "kind": "settings",
+        "keyboard": [["144", "240", "360"], ["480", "720", "1080"], ["best"]],
+    }
+    await env.send("720p")
     assert env.last() == "کیفیت پیش‌فرض ویدیوی یوتیوب به 720 تغییر کرد."
     assert env.state.get_quality(1001) == "720"
-    await env.send("/settings 4k")
+    assert env.state.get_session(1001, 1001) is None
+    assert_main_menu(env.last_message())
+
+    await env.press(BTN_SETTINGS)
+    await env.send("4k")
     assert "کیفیت" in env.last()
     assert env.state.get_quality(1001) == "720"
-    await env.send("/settings 480")
-    await env.send("/yt https://youtu.be/dQw4w9WgXcQ")
+    assert env.last_rows()[-1] == [MENU_HOME]
+    assert env.state.get_session(1001, 1001)["payload"]["kind"] == "settings"
+
+    await env.send("480")
+    assert env.last() == "کیفیت پیش‌فرض ویدیوی یوتیوب به 480 تغییر کرد."
+    await env.press(BTN_YT_VIDEO)
+    assert "لینک ویدیوی یوتیوب" in env.last()
+    await env.send("https://youtu.be/dQw4w9WgXcQ")
     job = env.last_job()
     assert job["args"] == {
         "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -338,44 +445,55 @@ async def test_empty_status_queue_cancel_settings(env: BotEnv) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "kind", "expected"),
+    ("button", "payload", "kind", "expected"),
     [
-        ("/ytsearch  python   tutorial ", "yt_search", {"query": "python tutorial"}),
+        (BTN_YT_SEARCH, "  python   tutorial ", "yt_search", {"query": "python tutorial"}),
         (
-            "/yt https://youtu.be/dQw4w9WgXcQ",
+            BTN_YT_VIDEO,
+            "https://youtu.be/dQw4w9WgXcQ",
             "youtube",
             {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "kind": "video", "quality": "480"},
         ),
         (
-            "/yt https://youtu.be/dQw4w9WgXcQ 720",
+            BTN_YT_VIDEO,
+            "https://youtu.be/dQw4w9WgXcQ 720",
             "youtube",
             {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "kind": "video", "quality": "720"},
         ),
         (
-            "/audio https://youtu.be/dQw4w9WgXcQ",
+            BTN_YT_AUDIO,
+            "https://youtu.be/dQw4w9WgXcQ",
             "youtube",
             {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "kind": "audio", "quality": "best"},
         ),
-        ("/google قیمت   دلار", "search", {"engine": "google", "query": "قیمت دلار"}),
-        ("/ddg python", "search", {"engine": "duckduckgo", "query": "python"}),
-        ("/search python", "search", {"engine": "duckduckgo", "query": "python"}),
-        ("/tg http://t.me/daya_finance", "tg", {"url": "https://t.me/daya_finance", "count": 10}),
-        ("/tg https://t.me/daya_finance ۵", "tg", {"url": "https://t.me/daya_finance", "count": 5}),
-        ("/download https://example.com/a.bin", "download", {"url": "https://example.com/a.bin"}),
-        ("/read https://example.com/page", "read", {"url": "https://example.com/page"}),
-        ("/wiki سلام  دنیا", "wiki", {"query": "سلام دنیا"}),
-        ("/wiki " + "a" * 250, "wiki", {"query": "a" * 200}),
-        ("/rss https://example.com/feed", "rss", {"url": "https://example.com/feed", "count": 10}),
-        ("/rss https://example.com/feed 3", "rss", {"url": "https://example.com/feed", "count": 3}),
-        ("/rss https://example.com/feed ۷", "rss", {"url": "https://example.com/feed", "count": 7}),
+        (BTN_WEB_GOOGLE, "قیمت   دلار", "search", {"engine": "google", "query": "قیمت دلار"}),
+        (BTN_WEB_DDG, "python", "search", {"engine": "duckduckgo", "query": "python"}),
+        (BTN_TG, "http://t.me/daya_finance", "tg", {"url": "https://t.me/daya_finance", "count": 10}),
+        (BTN_TG, "https://t.me/daya_finance ۵", "tg", {"url": "https://t.me/daya_finance", "count": 5}),
+        (BTN_DOWNLOAD, "https://example.com/a.bin", "download", {"url": "https://example.com/a.bin"}),
+        (BTN_READ, "https://example.com/page", "read", {"url": "https://example.com/page"}),
+        (BTN_WIKI, "سلام  دنیا", "wiki", {"query": "سلام دنیا"}),
+        (BTN_WIKI, "a" * 250, "wiki", {"query": "a" * 200}),
+        (BTN_RSS, "https://example.com/feed", "rss", {"url": "https://example.com/feed", "count": 10}),
+        (BTN_RSS, "https://example.com/feed 3", "rss", {"url": "https://example.com/feed", "count": 3}),
+        (BTN_RSS, "https://example.com/feed ۷", "rss", {"url": "https://example.com/feed", "count": 7}),
     ],
 )
-async def test_commands_enqueue_expected_jobs(
-    env: BotEnv, text: str, kind: str, expected: dict[str, Any]
+async def test_menu_inputs_enqueue_expected_jobs(
+    env: BotEnv,
+    button: str,
+    payload: str,
+    kind: str,
+    expected: dict[str, Any],
 ) -> None:
-    uid = await env.send(text)
+    await env.press(button)
+    assert env.state.get_session(1001, 1001)["action"] == "input"
+    assert_main_menu(env.last_message())
+    uid = await env.send(payload)
     reply = env.last()
     assert "درخواست ثبت شد." in reply
+    assert f"دکمه «{BTN_STATUS}»" in reply
+    assert_main_menu(env.last_message())
     job = env.last_job()
     assert job["kind"] == kind
     assert job["args"] == expected
@@ -383,59 +501,74 @@ async def test_commands_enqueue_expected_jobs(
     assert job["source_update_id"] == uid
     assert job["status"] == "queued"
     assert f"شناسه: {job['id']}" in reply
+    assert env.state.get_session(1001, 1001) is None
 
 
-async def test_command_usage_and_validation_errors(env: BotEnv) -> None:
-    cases = [
-        ("/ytsearch", "استفاده: /ytsearch عبارت"),
-        ("/ytsearch " + "a" * 301, "عبارت جستجو بیش از حد طولانی است."),
-        ("/yt", "استفاده: /yt لینک (کیفیت)"),
-        ("/yt https://youtu.be/dQw4w9WgXcQ 720 extra", "استفاده: /yt لینک (کیفیت)"),
-        ("/yt https://example.com/watch?v=dQw4w9WgXcQ", "یوتیوب"),
-        ("/yt https://youtu.be/dQw4w9WgXcQ 999", "کیفیت"),
-        ("/audio", "استفاده: /audio لینک"),
-        ("/audio https://youtu.be/dQw4w9WgXcQ extra", "استفاده: /audio لینک"),
-        ("/audio https://example.com/x", "یوتیوب"),
-        ("/google", "استفاده: /google عبارت"),
-        ("/ddg", "استفاده: /ddg عبارت"),
-        ("/search " + "a" * 301, "عبارت جستجو بیش از حد طولانی است."),
-        ("/tg", "استفاده: /tg لینک‌کانال (تعداد)"),
-        ("/tg https://t.me/daya_finance 5 extra", "استفاده: /tg لینک‌کانال (تعداد)"),
-        ("/tg https://example.com/daya_finance", "کانال"),
-        ("/tg https://t.me/daya_finance abc", "تعداد"),
-        ("/tg https://t.me/daya_finance 0", "تعداد"),
-        ("/tg https://t.me/daya_finance 51", "تعداد"),
-        ("/download", "استفاده: /download لینک معتبر http یا https"),
-        ("/download ftp://example.com/file", "استفاده: /download لینک معتبر http یا https"),
-        ("/download https://user:pass@example.com/file", "استفاده: /download لینک معتبر http یا https"),
-        ("/read javascript:alert(1)", "استفاده: /read لینک معتبر http یا https"),
-        ("/wiki", "استفاده: /wiki عبارت"),
-        ("/rss", "استفاده: /rss لینک‌خوراک (تعداد)"),
-        ("/rss https://example.com/feed 1 extra", "استفاده: /rss لینک‌خوراک (تعداد)"),
-        ("/rss ftp://example.com/feed", "نشانی خوراک باید یک لینک معتبر http یا https باشد."),
-        ("/rss https://example.com/feed abc", "تعداد آیتم‌ها باید بین ۱ تا 20 باشد."),
-        ("/rss https://example.com/feed 0", "تعداد آیتم‌ها باید بین ۱ تا 20 باشد."),
-        ("/rss https://example.com/feed 21", "تعداد آیتم‌ها باید بین ۱ تا 20 باشد."),
-    ]
-    for text, fragment in cases:
-        await env.send(text)
-        assert fragment in env.last(), (text, env.last())
+@pytest.mark.parametrize(
+    ("button", "payload", "fragment"),
+    [
+        (BTN_YT_SEARCH, "a" * 301, "عبارت جستجو بیش از حد طولانی است."),
+        (BTN_WEB_GOOGLE, "a" * 301, "عبارت جستجو بیش از حد طولانی است."),
+        (BTN_WEB_DDG, "a" * 301, "عبارت جستجو بیش از حد طولانی است."),
+        (BTN_YT_VIDEO, "https://youtu.be/dQw4w9WgXcQ 720 extra", "حداکثر یک کیفیت"),
+        (BTN_YT_VIDEO, "https://example.com/watch?v=dQw4w9WgXcQ", "یوتیوب"),
+        (BTN_YT_VIDEO, "https://youtu.be/dQw4w9WgXcQ 999", "کیفیت"),
+        (BTN_YT_AUDIO, "https://youtu.be/dQw4w9WgXcQ extra", "فقط لینک ویدیوی یوتیوب"),
+        (BTN_YT_AUDIO, "https://example.com/x", "یوتیوب"),
+        (BTN_TG, "https://t.me/daya_finance 5 extra", "لینک کانال عمومی تلگرام"),
+        (BTN_TG, "https://example.com/daya_finance", "کانال"),
+        (BTN_TG, "https://t.me/daya_finance abc", "تعداد"),
+        (BTN_TG, "https://t.me/daya_finance 0", "تعداد"),
+        (BTN_TG, "https://t.me/daya_finance 51", "تعداد"),
+        (BTN_DOWNLOAD, "ftp://example.com/file", "لطفاً یک لینک معتبر http یا https بفرستید."),
+        (BTN_DOWNLOAD, "https://user:pass@example.com/file", "لطفاً یک لینک معتبر http یا https بفرستید."),
+        (BTN_READ, "javascript:alert(1)", "لطفاً یک لینک معتبر http یا https بفرستید."),
+        (BTN_RSS, "https://example.com/feed 1 extra", "لینک خوراک RSS"),
+        (BTN_RSS, "ftp://example.com/feed", "نشانی خوراک باید یک لینک معتبر http یا https باشد."),
+        (BTN_RSS, "https://example.com/feed abc", "تعداد آیتم‌ها باید بین ۱ تا 20 باشد."),
+        (BTN_RSS, "https://example.com/feed 0", "تعداد آیتم‌ها باید بین ۱ تا 20 باشد."),
+        (BTN_RSS, "https://example.com/feed 21", "تعداد آیتم‌ها باید بین ۱ تا 20 باشد."),
+    ],
+)
+async def test_menu_input_validation_errors_keep_prompt(
+    env: BotEnv, button: str, payload: str, fragment: str
+) -> None:
+    await env.press(button)
+    await env.send(payload)
+    assert fragment in env.last(), (payload, env.last())
+    assert_main_menu(env.last_message())
+    session = env.state.get_session(1001, 1001)
+    assert session is not None and session["action"] == "input"
     assert env.state.recent_jobs(1001, limit=5) == []
 
 
-async def test_duplicate_update_is_not_enqueued_twice(env: BotEnv) -> None:
-    await env.send("/ytsearch python", update_id=77)
-    assert "درخواست ثبت شد." in env.last()
-    await env.send("/ytsearch python", update_id=77)
+async def test_duplicate_update_in_input_is_not_enqueued_twice(env: BotEnv) -> None:
+    existing_id, _ = env.state.enqueue(
+        user_id=9999,
+        chat_id=9999,
+        kind="wiki",
+        args={"query": "x"},
+        queue_max=env.config.queue_max,
+        hourly_limit=env.config.hourly_job_limit,
+        source_update_id=77,
+    )
+    env.finish_job(existing_id)
+    await env.press(BTN_YT_SEARCH)
+    await env.send("python", update_id=77)
     assert env.last() == "این درخواست قبلاً ثبت شده است."
-    assert len(env.state.recent_jobs(1001, limit=5)) == 1
+    assert_main_menu(env.last_message())
+    assert env.state.get_session(1001, 1001) is None
+    assert env.state.recent_jobs(1001, limit=5) == []
 
 
 async def test_user_busy_queue_error_is_reported(env: BotEnv) -> None:
-    await env.send("/ytsearch python")
+    await env.press(BTN_YT_SEARCH)
+    await env.send("python")
     first = env.last_job()
-    await env.send("/wiki موضوع")
+    await env.press(BTN_WIKI)
+    await env.send("موضوع")
     assert "یک درخواست شما در حال انجام است" in env.last()
+    assert_main_menu(env.last_message())
     assert len(env.state.recent_jobs(1001, limit=5)) == 1
     assert env.state.get_job(first["id"]) is not None
 
@@ -467,82 +600,55 @@ async def _check_status_and_queue(env: BotEnv) -> None:
         queue_max=env.config.queue_max,
         hourly_limit=env.config.hourly_job_limit,
     )
-    await env.send("/status")
+    await env.press(BTN_STATUS)
     text = env.last()
     assert "شناسه: " + queued_id in text
     assert "نوع: ویکی‌پدیا | وضعیت: در انتظار" in text
     assert "جایگاه در صف: 1" in text
     assert "وضعیت کلی صف: در انتظار 1 | در حال اجرا 1" in text
-    await env.send("/queue")
+    assert_main_menu(env.last_message())
+    await env.press(BTN_QUEUE)
     queue_text = env.last()
     assert "در حال اجرا: 1 | در انتظار: 1" in queue_text
     assert f"در حال اجرا: جستجوی یوتیوب — شناسه {job_id} — در حال ∗دانلود∗" in queue_text
     assert f"1. در انتظار: ویکی‌پدیا — شناسه {queued_id}" in queue_text
-    assert "برای لغو درخواست خودتان: /cancel شناسه" in queue_text
+    assert f"دکمه «{BTN_CANCEL_JOB}»" in queue_text
+    assert "/cancel" not in queue_text
     assert "SECRET QUERY" not in text and "SECRET QUERY" not in queue_text
 
-    await env.send("/status", user=2002)
+    await env.press(BTN_STATUS, user=2002)
     runner_text = env.last()
     assert f"شناسه: {job_id} | نوع: جستجوی یوتیوب | وضعیت: در حال اجرا" in runner_text
     assert "پیشرفت: در حال ∗دانلود∗" in runner_text
     assert "آخرین درخواست" not in runner_text
 
     env.state.complete_job(job_id)
-    await env.send("/status", user=2002)
+    await env.press(BTN_STATUS, user=2002)
     done_text = env.last()
     assert "درخواست فعالی ندارید." in done_text
     assert "آخرین درخواست: جستجوی یوتیوب — انجام شد (شناسه " + job_id + ")" in done_text
 
 
 async def test_status_shows_failed_reason_with_safe_text(env: BotEnv) -> None:
-    await env.send("/wiki موضوع")
+    await env.press(BTN_WIKI)
+    await env.send("موضوع")
     job = env.last_job()
     env.finish_job(job["id"], status="failed", error="خطای *عجیب* [x]")
-    await env.send("/status")
+    await env.press(BTN_STATUS)
     text = env.last()
     assert "آخرین درخواست: ویکی‌پدیا — ناموفق (شناسه " + job["id"] + ")" in text
     assert "علت: خطای ∗عجیب∗ ［x］" in text
 
 
-async def test_cancel_command_variants(env: BotEnv) -> None:
-    await env.send("/cancel a b")
-    assert env.last() == "استفاده: /cancel (شناسه)"
-    await env.send("/cancel " + "a" * 41)
-    assert env.last() == "شناسه درخواست نامعتبر است."
-    await env.send("/cancel سلام")
-    assert env.last() == "شناسه درخواست نامعتبر است."
-    await env.send("/cancel deadbeef")
-    assert env.last() == "درخواستی با این شناسه پیدا نشد."
-
-    other_id, _ = env.state.enqueue(
-        user_id=2002,
-        chat_id=2002,
-        kind="wiki",
-        args={"query": "x"},
-        queue_max=env.config.queue_max,
-        hourly_limit=env.config.hourly_job_limit,
-    )
-    await env.send("/cancel " + other_id)
-    assert env.last() == "درخواستی با این شناسه پیدا نشد."
-
-    await env.send("/wiki موضوع")
+async def test_cancel_button_variants(env: BotEnv) -> None:
+    await env.press(BTN_WIKI)
+    await env.send("موضوع")
     queued = env.last_job()
-    await env.send("/cancel")
+    await env.press(BTN_CANCEL_JOB)
     assert env.last() == f"درخواست {queued['id']} لغو شد."
-    await env.send("/cancel " + queued["id"])
-    assert env.last() == f"درخواست {queued['id']} لغو شد."
-
-    await env.send("/wiki دوم")
-    done = env.last_job()
-    env.finish_job(done["id"])
-    await env.send("/cancel " + done["id"])
-    assert env.last() == "این درخواست قبلاً تکمیل شده است."
-
-    await env.send("/wiki سوم")
-    failed = env.last_job()
-    env.finish_job(failed["id"], status="failed")
-    await env.send("/cancel " + failed["id"])
-    assert env.last() == "این درخواست قبلاً ناموفق بوده است."
+    assert_main_menu(env.last_message())
+    await env.press(BTN_CANCEL_JOB)
+    assert env.last() == "درخواست فعالی برای لغو ندارید."
 
 
 def make_callback(
@@ -562,138 +668,33 @@ def make_callback(
     }
 
 
-async def test_callback_rejects_invalid_context(env: BotEnv) -> None:
-    valid = "yt:abc:v"
-    await env.bot.handle_callback(1, make_callback(user="x", data=valid))
+async def test_callbacks_are_stale_and_never_enqueue(env: BotEnv) -> None:
+    await env.bot.handle_callback(1, make_callback(user="x"))
     assert env.api.callbacks == []
-    await env.bot.handle_callback(2, make_callback(chat=None, data=valid))
+    await env.bot.handle_callback(2, make_callback(chat=None))
     assert env.api.callbacks[-1] == ("cb1", "این دکمه در دسترس نیست.", True)
-    await env.bot.handle_callback(3, make_callback(chat=-100, chat_type="group", data=valid))
+    await env.bot.handle_callback(3, make_callback(chat=-100, chat_type="group"))
     assert env.api.callbacks[-1] == ("cb1", "فقط در گفتگوی خصوصی قابل استفاده است.", True)
-    await env.bot.handle_callback(4, make_callback(user=555, chat=555, data=valid))
+    await env.bot.handle_callback(4, make_callback(user=555, chat=555))
     assert env.api.callbacks[-1] == ("cb1", "دسترسی شما مجاز نیست.", True)
-    for data in (None, 123, "yt:abc", "yt:abc:x", "xx:abc:v", "yt:abc:v:extra", "yt:" + "a" * 90 + ":v"):
-        await env.bot.handle_callback(5, make_callback(data=data))
-        assert env.api.callbacks[-1] == ("cb1", "این دکمه دیگر فعال نیست.", True)
-    await env.bot.handle_callback(6, make_callback(data="yt:missing:v", callback_id=""))
     count = len(env.api.callbacks)
-    assert count > 0
-    await env.bot.handle_callback(7, make_callback(data="yt:missing:v"))
-    assert env.api.callbacks[-1] == ("cb1", "این انتخاب منقضی شده است؛ دوباره /ytsearch بفرستید.", True)
-    assert env.state.recent_jobs(1001, limit=5) == []
-
-
-async def test_callback_success_video_and_audio(env: BotEnv) -> None:
-    env.state.set_quality(1001, "720")
-    choice_id = env.state.add_choice(
-        user_id=1001,
-        chat_id=1001,
-        kind="yt",
-        value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "My *Video*"},
-    )
-    await env.bot.handle_callback(10, make_callback(data=f"yt:{choice_id}:v"))
-    assert env.api.callbacks[-1] == ("cb1", "دانلود در صف قرار گرفت.", False)
-    reply = env.last()
-    assert "دانلود ویدیو ثبت شد: My ∗Video∗" in reply
-    job = env.last_job()
-    assert job["kind"] == "youtube"
-    assert job["args"] == {
-        "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        "kind": "video",
-        "quality": "720",
-    }
-    assert job["source_update_id"] == 10
-    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is None
-
-    env.finish_job(job["id"])
-    audio_choice = env.state.add_choice(
-        user_id=1001,
-        chat_id=1001,
-        kind="yt",
-        value={"url": "https://www.youtube.com/watch?v=abcdefghijk", "title": ""},
-    )
-    await env.bot.handle_callback(11, make_callback(data=f"yt:{audio_choice}:a", callback_id="cb2"))
-    assert env.api.callbacks[-1] == ("cb2", "دانلود در صف قرار گرفت.", False)
-    audio_job = env.last_job()
-    assert audio_job["args"]["kind"] == "audio"
-    assert audio_job["args"]["quality"] == "best"
-    assert "دانلود صدا ثبت شد: ویدیوی یوتیوب" in env.last()
-    assert env.state.get_choice(audio_choice, user_id=1001, chat_id=1001) is None
-
-
-async def test_callback_choice_scoped_to_user_and_chat(env: BotEnv) -> None:
-    choice_id = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="yt", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
-    )
-    await env.bot.handle_callback(1, make_callback(user=1001, chat=999, data=f"yt:{choice_id}:v"))
-    assert env.api.callbacks[-1] == ("cb1", "فقط در گفتگوی خصوصی قابل استفاده است.", True)
-    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is not None
-    await env.bot.handle_callback(2, make_callback(data="yt:nope:v"))
-    assert env.api.callbacks[-1] == ("cb1", "این انتخاب منقضی شده است؛ دوباره /ytsearch بفرستید.", True)
-    wrong_kind = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="other", value={"url": "https://youtu.be/dQw4w9WgXcQ"}
-    )
-    await env.bot.handle_callback(3, make_callback(data=f"yt:{wrong_kind}:v"))
-    assert env.api.callbacks[-1] == ("cb1", "این انتخاب منقضی شده است؛ دوباره /ytsearch بفرستید.", True)
-
-
-async def test_callback_invalid_stored_url_deletes_choice(env: BotEnv) -> None:
-    for value in ({"url": "https://evil.example/watch?v=dQw4w9WgXcQ"}, {"url": 123}, {}):
-        choice_id = env.state.add_choice(user_id=1001, chat_id=1001, kind="yt", value=value)
-        await env.bot.handle_callback(1, make_callback(data=f"yt:{choice_id}:v"))
-        assert env.api.callbacks[-1] == ("cb1", "این انتخاب دیگر معتبر نیست؛ دوباره /ytsearch بفرستید.", True)
-        assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is None
-    assert env.state.recent_jobs(1001, limit=5) == []
-
-
-async def test_callback_queue_error_keeps_choice_and_answers_alert(env: BotEnv, monkeypatch: pytest.MonkeyPatch) -> None:
-    await env.send("/wiki existing")
-    existing = env.last_job()
-    choice_id = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="yt", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
-    )
-    await env.bot.handle_callback(20, make_callback(data=f"yt:{choice_id}:v"))
+    await env.bot.handle_callback(5, make_callback(data="yt:abc:v", callback_id=""))
+    assert len(env.api.callbacks) == count
+    await env.bot.handle_callback(6, make_callback(data="gh:q:abcd:1"))
     assert env.api.callbacks[-1] == (
         "cb1",
-        "یک درخواست شما در حال انجام است. ابتدا آن را تمام کنید یا لغو کنید.",
+        "این دکمه دیگر فعال نیست؛ از دکمه‌های منوی پایین استفاده کنید.",
         True,
     )
-    assert "یک درخواست شما در حال انجام است" in env.last()
-    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is not None
-    env.finish_job(existing["id"])
-    await env.bot.handle_callback(21, make_callback(data=f"yt:{choice_id}:v", callback_id="cb2"))
-    assert env.api.callbacks[-1] == ("cb2", "دانلود در صف قرار گرفت.", False)
-    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is None
-
-
-async def test_callback_duplicate_update_answers_but_deletes_choice(env: BotEnv) -> None:
-    existing_id, _ = env.state.enqueue(
-        user_id=9999,
-        chat_id=9999,
-        kind="wiki",
-        args={"query": "x"},
-        queue_max=env.config.queue_max,
-        hourly_limit=env.config.hourly_job_limit,
-        source_update_id=42,
-    )
-    env.finish_job(existing_id)
-    choice_id = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="yt", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
-    )
-    await env.bot.handle_callback(42, make_callback(data=f"yt:{choice_id}:v"))
-    assert env.api.callbacks[-1] == ("cb1", "این درخواست قبلاً ثبت شده است.", False)
-    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is None
-    assert len(env.state.recent_jobs(1001, limit=5)) == 0
+    assert env.api.messages == []
+    assert env.state.recent_jobs(1001, limit=5) == []
 
 
 async def test_callback_answer_errors_are_suppressed(env: BotEnv) -> None:
     env.api.answer_error = BaleError("boom", code=500)
-    choice_id = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="yt", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
-    )
-    await env.bot.handle_callback(1, make_callback(data=f"yt:{choice_id}:v"))
-    assert env.last_job()["kind"] == "youtube"
-    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is None
+    await env.bot.handle_callback(1, make_callback(data="yt:abc:v"))
+    assert env.api.messages == []
+    assert env.state.recent_jobs(1001, limit=5) == []
 
 
 def github_repo(**overrides: Any) -> Repo:
@@ -743,17 +744,6 @@ def github_release(**overrides: Any) -> Release:
     return Release(**base)
 
 
-def callback_data(button: dict[str, Any]) -> str:
-    data = button["callback_data"]
-    assert isinstance(data, str)
-    return data
-
-
-def rows_for(message_call: Any) -> list[list[dict[str, Any]]]:
-    assert message_call.reply_markup is not None
-    return message_call.reply_markup["inline_keyboard"]
-
-
 def test_github_ref_helpers() -> None:
     for text in (
         "https://github.com/owner/repo",
@@ -766,46 +756,41 @@ def test_github_ref_helpers() -> None:
         assert _looks_like_github_ref(text) is True, text
     for text in ("yt-dlp", "machine learning", "owner / repo", "githublike"):
         assert _looks_like_github_ref(text) is False, text
-    assert _is_page("1", 1, 10) is True
-    assert _is_page("10", 1, 10) is True
-    assert _is_page("0", 1, 10) is False
-    assert _is_page("11", 1, 10) is False
-    assert _is_page("1.0", 1, 10) is False
-    assert _is_page("۱۰", 1, 20) is False
-    assert _is_page(1, 1, 10) is False
-    assert _is_page("1000", 1, 5000) is False
-    assert _clean_back({"cid": "abcd", "page": 3}) == {"cid": "abcd", "page": 3}
-    assert _clean_back({"cid": "abcd"}) == {"cid": "abcd", "page": 1}
-    assert _clean_back({"cid": "ab", "page": 1}) is None
-    assert _clean_back({"cid": "abcd", "page": 0}) is None
-    assert _clean_back({"cid": "abcd", "page": 11}) is None
-    assert _clean_back({"cid": "abcd", "page": True}) is None
-    assert _clean_back({"cid": "a b c d", "page": 1}) is None
+    assert _clean_back({"query": "yt dlp", "page": 3}) == {"query": "yt dlp", "page": 3}
+    assert _clean_back({"query": "  yt   dlp "}) == {"query": "yt dlp", "page": 1}
+    assert _clean_back({"query": "", "page": 1}) is None
+    assert _clean_back({"query": "a" * 301, "page": 1}) is None
+    assert _clean_back({"query": "q", "page": 0}) is None
+    assert _clean_back({"query": "q", "page": 11}) is None
+    assert _clean_back({"query": "q", "page": True}) is None
+    assert _clean_back({"query": "q", "page": "1"}) is None
+    assert _clean_back({"cid": "abcd", "page": 1}) is None
     assert _clean_back("junk") is None
     assert _clean_back(None) is None
+    assert _clean_ref_name(" main ") == "main"
+    assert _clean_ref_name("v1.0") == "v1.0"
+    for bad in (None, 5, "", "   ", "a" * 201, "a b", "a\nb", "a\x7fb"):
+        assert _clean_ref_name(bad) is None, bad
 
 
-async def test_github_command_help_and_validation(env: BotEnv) -> None:
-    await env.send("/github")
-    assert env.last() == GITHUB_HELP
-    await env.send("/gh")
-    assert env.last() == GITHUB_HELP
-    assert env.github.search_calls == [] and env.github.repo_calls == []
-
-    await env.send("/github " + "x" * 501)
+async def test_github_input_validation(env: BotEnv) -> None:
+    await env.press(BTN_GITHUB)
+    assert "owner/repo" in env.last()
+    await env.send("x" * 501)
     assert env.last() == "ورودی بیش از حد طولانی است."
-    await env.send("/github https://gitlab.com/owner/repo")
+    await env.send("https://gitlab.com/owner/repo")
     assert env.last() == "فقط نشانی‌های github.com پشتیبانی می‌شوند."
-    await env.send("/github owner/repo/extra")
+    await env.send("owner/repo/extra")
     assert env.last() == "نام مخزن باید به شکل owner/repo باشد."
-    await env.send("/github " + "a" * 301)
+    await env.send("a" * 301)
     assert env.last() == "عبارت جستجو بیش از حد طولانی است."
-    assert env.github.search_calls == []
+    assert env.github.search_calls == [] and env.github.repo_calls == []
+    assert env.state.get_session(1001, 1001)["action"] == "input"
 
     env.github.search_result = RepoSearchPage(
         query="machine learning", page=1, total_count=1, items=(github_repo(),), has_next=False
     )
-    await env.send("/github   machine    learning  ")
+    await env.send("   machine    learning  ")
     assert env.github.search_calls[-1] == {"query": "machine learning", "page": 1, "per_page": 8}
     assert "جستجوی گیت‌هاب برای: machine learning" in env.last()
 
@@ -821,8 +806,9 @@ async def test_github_search_menu_and_pagination(env: BotEnv) -> None:
     env.github.search_pages[("yt dlp", 2)] = RepoSearchPage(
         query="yt dlp", page=2, total_count=250, items=(github_repo(full_name="third/one"),), has_next=False
     )
-    await env.send("/github yt dlp")
-    message = env.api.messages[-1]
+    await env.press(BTN_GITHUB)
+    await env.send("yt dlp")
+    message = env.last_message()
     text = message.text
     assert "جستجوی گیت‌هاب برای: yt dlp" in text
     assert "صفحه 1 — حدود 250 مخزن پیدا شد" in text
@@ -832,58 +818,65 @@ async def test_github_search_menu_and_pagination(env: BotEnv) -> None:
     assert "2. `other/tool`" in text
     assert "توضیحات: بدون توضیحات" in text
     assert "ستاره: 10 | به‌روزرسانی: 2025-01-02 | آرشیو شده" in text
-    assert "برای دیدن منوی دانلود هر مخزن، دکمه آن را انتخاب کنید." in text
-    rows = rows_for(message)
-    assert len(rows) == 3
-    assert rows[0][0]["text"] == "1. owner/repo"
-    assert rows[1][0]["text"] == "2. other/tool"
-    assert rows[2] == [{"text": "صفحه بعد", "callback_data": rows[2][0]["callback_data"]}]
-
-    repo_cid = callback_data(rows[0][0]).split(":")[2]
-    repo_choice = env.state.get_choice(repo_cid, user_id=1001, chat_id=1001)
-    assert repo_choice is not None and repo_choice["kind"] == "gh"
-    search_cid = repo_choice["value"]["back"]["cid"]
-    assert repo_choice["value"] == {
+    assert "برای دیدن منوی دانلود هر مخزن، دکمه آن را از منوی پایین انتخاب کنید." in text
+    assert markup_rows(message) == [["1. owner/repo"], ["2. other/tool"], ["صفحه بعد"], [MENU_HOME]]
+    session = env.state.get_session(1001, 1001)
+    assert session is not None and session["action"] == "gh_search"
+    actions = session["payload"]["actions"]
+    assert actions["1. owner/repo"] == {
+        "op": "repo",
         "repo": "owner/repo",
-        "branch": None,
-        "back": {"cid": search_cid, "page": 1},
+        "back": {"query": "yt dlp", "page": 1},
     }
-    search_choice = env.state.get_choice(search_cid, user_id=1001, chat_id=1001)
-    assert search_choice is not None and search_choice["kind"] == "gh_search"
-    assert search_choice["value"] == {"query": "yt dlp"}
-    assert callback_data(rows[2][0]) == f"gh:q:{search_cid}:2"
+    assert actions["صفحه بعد"] == {"op": "search_page", "query": "yt dlp", "page": 2}
 
     before = len(env.api.messages)
-    await env.bot.handle_callback(30, make_callback(data=f"gh:q:{search_cid}:2", message_id=77))
-    assert len(env.api.messages) == before
-    edit = env.api.edits[-1]
-    assert edit.chat_id == 1001 and edit.message_id == 77
-    assert "صفحه 2 — حدود 250 مخزن پیدا شد" in edit.text
-    assert "1. `third/one`" in edit.text
+    await env.press("صفحه بعد")
+    assert len(env.api.messages) == before + 1
+    edit_message = env.last_message()
+    assert "صفحه 2 — حدود 250 مخزن پیدا شد" in edit_message.text
+    assert "1. `third/one`" in edit_message.text
     assert env.github.search_calls[-1] == {"query": "yt dlp", "page": 2, "per_page": 8}
-    assert env.api.callbacks[-1] == ("cb1", None, False)
-    rows = edit.reply_markup["inline_keyboard"]
-    assert rows[-1] == [{"text": "صفحه قبل", "callback_data": rows[-1][0]["callback_data"]}]
-    prev_cid = callback_data(rows[-1][0]).split(":")[2]
-    assert callback_data(rows[-1][0]) == f"gh:q:{prev_cid}:1"
-    prev_choice = env.state.get_choice(prev_cid, user_id=1001, chat_id=1001)
-    assert prev_choice is not None and prev_choice["value"] == {"query": "yt dlp"}
+    assert markup_rows(edit_message) == [["1. third/one"], ["صفحه قبل"], [MENU_HOME]]
+    session = env.state.get_session(1001, 1001)
+    assert session is not None and session["action"] == "gh_search"
+    assert session["payload"]["actions"]["صفحه قبل"] == {"op": "search_page", "query": "yt dlp", "page": 1}
+    assert session["payload"]["actions"]["1. third/one"]["back"] == {"query": "yt dlp", "page": 2}
+
+    await env.press("صفحه قبل")
+    assert "صفحه 1 — حدود 250 مخزن پیدا شد" in env.last()
+    assert markup_rows(env.last_message()) == [
+        ["1. owner/repo"],
+        ["2. other/tool"],
+        ["صفحه بعد"],
+        [MENU_HOME],
+    ]
 
     env.github.search_pages[("nothing", 1)] = RepoSearchPage(
         query="nothing", page=1, total_count=0, items=(), has_next=False
     )
-    await env.send("/github nothing")
-    empty = env.api.messages[-1]
+    await env.press(BTN_GITHUB)
+    await env.send("nothing")
+    empty = env.last_message()
     assert "صفحه 1" in empty.text and "حدود" not in empty.text
     assert "مخزنی برای این جستجو پیدا نشد. عبارت دیگری را امتحان کنید." in empty.text
-    assert rows_for(empty) == []
+    assert markup_rows(empty) == [[MENU_HOME]]
 
 
-async def test_github_repo_menu_and_zip_enqueue(env: BotEnv) -> None:
+async def test_github_repo_menu_back_and_zip_enqueue(env: BotEnv) -> None:
+    env.github.search_result = RepoSearchPage(
+        query="yt dlp", page=2, total_count=250, items=(github_repo(),), has_next=False
+    )
+    env.set_actions(
+        "gh_search",
+        {
+            "1. owner/repo": {"op": "repo", "repo": "owner/repo", "back": {"query": "yt dlp", "page": 2}},
+        },
+    )
     env.github.repo_result = github_repo()
-    await env.send("/github https://github.com/owner/repo")
+    await env.press("1. owner/repo")
     assert env.github.repo_calls == ["owner/repo"]
-    message = env.api.messages[-1]
+    message = env.last_message()
     text = message.text
     assert "مخزن `owner/repo`" in text
     assert "توضیحات: Useful ∗tool∗" in text
@@ -893,55 +886,64 @@ async def test_github_repo_menu_and_zip_enqueue(env: BotEnv) -> None:
     assert "آخرین به‌روزرسانی: 2025-01-02 | آخرین ارسال: 2025-01-01" in text
     assert "مجوز: MIT | مسئله‌های باز: 1" in text
     assert "لینک: [مشاهده](https://github.com/owner/repo)" in text
-    assert "یکی از گزینه‌های زیر را انتخاب کنید:" in text
-    rows = rows_for(message)
-    assert rows[0] == [
-        {
-            "text": "دانلود کد ZIP (شاخه main)",
-            "callback_data": rows[0][0]["callback_data"],
-            "style": "primary",
-        }
+    assert "یکی از گزینه‌های منوی پایین را انتخاب کنید:" in text
+    assert markup_rows(message) == [
+        ["دانلود کد ZIP (شاخه main)"],
+        ["نسخه‌ها و فایل‌ها"],
+        ["بازگشت به نتایج"],
+        [MENU_HOME],
     ]
-    repo_cid = callback_data(rows[0][0]).split(":")[2]
-    assert rows[1] == [{"text": "نسخه‌ها و فایل‌ها", "callback_data": f"gh:l:{repo_cid}:1"}]
-    assert rows[2] == [{"text": "باز کردن در گیت‌هاب", "url": "https://github.com/owner/repo"}]
-    assert callback_data(rows[0][0]) == f"gh:z:{repo_cid}"
-    choice = env.state.get_choice(repo_cid, user_id=1001, chat_id=1001)
-    assert choice is not None and choice["value"] == {"repo": "owner/repo", "branch": "main", "back": None}
+    session = env.state.get_session(1001, 1001)
+    assert session is not None and session["action"] == "gh_repo"
+    actions = session["payload"]["actions"]
+    assert actions["دانلود کد ZIP (شاخه main)"] == {
+        "op": "zip_branch",
+        "repo": "owner/repo",
+        "branch": "main",
+    }
+    assert actions["نسخه‌ها و فایل‌ها"] == {
+        "op": "releases",
+        "repo": "owner/repo",
+        "page": 1,
+        "repo_back": {"query": "yt dlp", "page": 2},
+    }
 
-    await env.bot.handle_callback(40, make_callback(data=f"gh:z:{repo_cid}"))
-    assert env.api.callbacks[-1] == ("cb1", "دانلود در صف قرار گرفت.", False)
+    uid = await env.press("دانلود کد ZIP (شاخه main)")
+    assert "دانلود کد ZIP ثبت شد: owner/repo (main)" in env.last()
     job = env.last_job()
     assert job["kind"] == "gh_zip"
     assert job["args"] == {"repo": "owner/repo", "ref_type": "branch", "ref": "main"}
-    assert job["source_update_id"] == 40
-    assert "دانلود کد ZIP ثبت شد: owner/repo (main)" in env.last()
-    assert "شناسه: " + job["id"] in env.last()
-    assert "/status" in env.last()
-    assert env.state.get_choice(repo_cid, user_id=1001, chat_id=1001) is not None
+    assert job["source_update_id"] == uid
+    assert f"شناسه: {job['id']}" in env.last()
+    assert f"دکمه «{BTN_STATUS}»" in env.last()
+    assert markup_rows(env.last_message()) == [
+        ["دانلود کد ZIP (شاخه main)"],
+        ["نسخه‌ها و فایل‌ها"],
+        ["بازگشت به نتایج"],
+        [MENU_HOME],
+    ]
     env.finish_job(job["id"])
-
-    await env.bot.handle_callback(41, make_callback(data=f"gh:z:{repo_cid}", callback_id="cb2"))
-    assert env.api.callbacks[-1] == ("cb2", "دانلود در صف قرار گرفت.", False)
+    await env.press("دانلود کد ZIP (شاخه main)")
     assert env.last_job()["id"] != job["id"]
+    env.finish_job(env.last_job()["id"])
 
-    search_cid = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="gh_search", value={"query": "q"}
-    )
-    back_cid = env.state.add_choice(
-        user_id=1001,
-        chat_id=1001,
-        kind="gh",
-        value={"repo": "owner/repo", "branch": None, "back": {"cid": search_cid, "page": 2}},
-    )
-    await env.bot.handle_callback(42, make_callback(data=f"gh:o:{back_cid}"))
-    edit = env.api.edits[-1]
-    rows = edit.reply_markup["inline_keyboard"]
-    assert any(
-        row[0].get("callback_data") == f"gh:q:{search_cid}:2" and row[0]["text"] == "بازگشت به نتایج"
-        for row in rows
-    )
-    assert env.api.callbacks[-1] == ("cb1", None, False)
+    await env.press("بازگشت به نتایج")
+    assert env.github.search_calls[-1] == {"query": "yt dlp", "page": 2, "per_page": 8}
+    assert "صفحه 2 — حدود 250 مخزن پیدا شد" in env.last()
+    assert env.state.get_session(1001, 1001)["action"] == "gh_search"
+
+
+async def test_github_repo_menu_direct_link_has_no_back(env: BotEnv) -> None:
+    env.github.repo_result = github_repo()
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo")
+    assert markup_rows(env.last_message()) == [
+        ["دانلود کد ZIP (شاخه main)"],
+        ["نسخه‌ها و فایل‌ها"],
+        [MENU_HOME],
+    ]
+    session = env.state.get_session(1001, 1001)
+    assert session["payload"]["actions"]["نسخه‌ها و فایل‌ها"]["repo_back"] is None
 
 
 async def test_github_releases_menu_detail_and_enqueue(env: BotEnv) -> None:
@@ -955,9 +957,11 @@ async def test_github_releases_menu_detail_and_enqueue(env: BotEnv) -> None:
         assets=(),
     )
     env.github.releases = (release_one, release_two)
-    await env.send("/gh https://github.com/owner/repo/releases")
+    env.github.tag_result = release_one
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo/releases")
     assert env.github.release_calls[0] == {"repo": "owner/repo", "page": 1, "per_page": 6}
-    message = env.api.messages[-1]
+    message = env.last_message()
     text = message.text
     assert "نسخه‌های انتشار `owner/repo`" in text
     assert "صفحه 1" in text
@@ -965,34 +969,28 @@ async def test_github_releases_menu_detail_and_enqueue(env: BotEnv) -> None:
     assert "تگ: v1.0.0 | تاریخ: 2025-02-03 | فایل‌ها: 2" in text
     assert "2. Beta" in text
     assert "تگ: v0.9.0 | تاریخ: 2025-02-03 | فایل‌ها: 0 | پیش‌انتشار" in text
-    assert "برای دیدن فایل‌ها و دانلود، نسخه مورد نظر را انتخاب کنید." in text
-    rows = rows_for(message)
-    first_data = callback_data(rows[0][0])
-    assert first_data.startswith("gh:d:")
-    rel_cid = first_data.split(":")[2]
-    repo_cid = rows[-2][0]["callback_data"].split(":")[2]
-    assert rows[-2] == [{"text": "بازگشت به مخزن", "callback_data": f"gh:o:{repo_cid}"}]
-    assert rows[-1] == [
-        {"text": "صفحه نسخه‌ها در گیت‌هاب", "url": "https://github.com/owner/repo/releases"}
+    assert "برای دیدن فایل‌ها و دانلود، نسخه مورد نظر را از منوی پایین انتخاب کنید." in text
+    assert markup_rows(message) == [
+        ["1. Version 1.0"],
+        ["2. Beta"],
+        ["بازگشت به مخزن"],
+        [MENU_HOME],
     ]
-    stored = env.state.get_choice(rel_cid, user_id=1001, chat_id=1001)
-    assert stored is not None and stored["kind"] == "gh_release"
-    assert stored["value"]["assets"] == [
-        {
-            "name": "tool.tar.gz",
-            "size": 1000,
-            "url": "https://github.com/owner/repo/releases/download/v1.0.0/tool.tar.gz",
-        },
-        {
-            "name": "huge.iso",
-            "size": 999_999_999,
-            "url": "https://github.com/owner/repo/releases/download/v1.0.0/huge.iso",
-        },
-    ]
+    session = env.state.get_session(1001, 1001)
+    assert session is not None and session["action"] == "gh_releases"
+    actions = session["payload"]["actions"]
+    assert actions["1. Version 1.0"] == {
+        "op": "release",
+        "repo": "owner/repo",
+        "tag": "v1.0.0",
+        "page": 1,
+        "repo_back": None,
+    }
+    assert actions["بازگشت به مخزن"] == {"op": "repo", "repo": "owner/repo", "back": None}
 
-    await env.bot.handle_callback(50, make_callback(data=f"gh:d:{rel_cid}", message_id=88))
-    detail = env.api.edits[-1]
-    assert detail.message_id == 88
+    await env.press("1. Version 1.0")
+    assert env.github.tag_calls == [("owner/repo", "v1.0.0")]
+    detail = env.last_message()
     assert "نسخه «Version 1.0» از `owner/repo`" in detail.text
     assert "تگ: v1.0.0 | تاریخ انتشار: 2025-02-03" in detail.text
     assert "لینک: [مشاهده](https://github.com/owner/repo/releases/tag/v1.0.0)" in detail.text
@@ -1001,23 +999,37 @@ async def test_github_releases_menu_detail_and_enqueue(env: BotEnv) -> None:
     assert "1. tool.tar.gz — 1000 بایت" in detail.text
     assert "1 فایل بزرگ‌تر از سقف مجاز دانلود (190.7 MB) است." in detail.text
     assert "huge.iso" not in detail.text.split("فایل بزرگ‌تر")[0].split("فایل‌های پیوست")[1]
-    d_rows = detail.reply_markup["inline_keyboard"]
-    assert d_rows[0] == [
-        {
-            "text": "دانلود tool.tar.gz (1000 بایت)",
-            "callback_data": f"gh:a:{rel_cid}:0",
-            "style": "primary",
-        }
+    assert markup_rows(detail) == [
+        ["دانلود tool.tar.gz (1000 بایت)"],
+        ["دانلود کد منبع این نسخه (ZIP)"],
+        ["بازگشت به نسخه‌ها"],
+        [MENU_HOME],
     ]
-    assert d_rows[1] == [{"text": "دانلود کد منبع این نسخه (ZIP)", "callback_data": f"gh:s:{rel_cid}"}]
-    assert d_rows[2] == [{"text": "بازگشت به نسخه‌ها", "callback_data": f"gh:l:{repo_cid}:1"}]
-    assert d_rows[3] == [
-        {"text": "باز کردن نسخه در گیت‌هاب", "url": "https://github.com/owner/repo/releases/tag/v1.0.0"}
-    ]
-    assert env.api.callbacks[-1] == ("cb1", None, False)
+    session = env.state.get_session(1001, 1001)
+    assert session is not None and session["action"] == "gh_release"
+    actions = session["payload"]["actions"]
+    assert actions["دانلود tool.tar.gz (1000 بایت)"] == {
+        "op": "asset",
+        "repo": "owner/repo",
+        "tag": "v1.0.0",
+        "name": "tool.tar.gz",
+        "url": "https://github.com/owner/repo/releases/download/v1.0.0/tool.tar.gz",
+        "size": 1000,
+    }
+    assert actions["دانلود کد منبع این نسخه (ZIP)"] == {
+        "op": "zip_tag",
+        "repo": "owner/repo",
+        "tag": "v1.0.0",
+    }
+    assert actions["بازگشت به نسخه‌ها"] == {
+        "op": "releases",
+        "repo": "owner/repo",
+        "page": 1,
+        "repo_back": None,
+    }
 
-    await env.bot.handle_callback(51, make_callback(data=f"gh:a:{rel_cid}:0", callback_id="cb2"))
-    assert env.api.callbacks[-1] == ("cb2", "دانلود در صف قرار گرفت.", False)
+    uid = await env.press("دانلود tool.tar.gz (1000 بایت)")
+    assert "دانلود فایل انتشار ثبت شد: tool.tar.gz (owner/repo @\u200b v1.0.0)" in env.last()
     asset_job = env.last_job()
     assert asset_job["kind"] == "gh_asset"
     assert asset_job["args"] == {
@@ -1027,343 +1039,356 @@ async def test_github_releases_menu_detail_and_enqueue(env: BotEnv) -> None:
         "url": "https://github.com/owner/repo/releases/download/v1.0.0/tool.tar.gz",
         "size": 1000,
     }
-    assert "دانلود فایل انتشار ثبت شد: tool.tar.gz (owner/repo @\u200b v1.0.0)" in env.last()
-    assert env.state.get_choice(rel_cid, user_id=1001, chat_id=1001) is not None
+    assert asset_job["source_update_id"] == uid
+    assert env.state.get_session(1001, 1001)["action"] == "gh_release"
     env.finish_job(asset_job["id"])
 
-    await env.bot.handle_callback(52, make_callback(data=f"gh:a:{rel_cid}:1", callback_id="cb3"))
-    assert env.api.callbacks[-1] == ("cb3", "حجم این فایل از سقف مجاز دانلود بیشتر است.", True)
-    assert len(env.state.recent_jobs(1001, limit=5)) == 1
-
-    await env.bot.handle_callback(
-        env.next_id(), make_callback(data=f"gh:s:{rel_cid}", callback_id="cb4")
-    )
-    assert env.api.callbacks[-1] == ("cb4", "دانلود در صف قرار گرفت.", False)
+    await env.press("دانلود کد منبع این نسخه (ZIP)")
+    assert "دانلود کد ZIP نسخه ثبت شد: owner/repo @\u200b v1.0.0" in env.last()
     zip_job = env.last_job()
     assert zip_job["kind"] == "gh_zip"
     assert zip_job["args"] == {"repo": "owner/repo", "ref_type": "tag", "ref": "v1.0.0"}
-    assert "دانلود کد ZIP نسخه ثبت شد: owner/repo @\u200b v1.0.0" in env.last()
     env.finish_job(zip_job["id"])
 
-    env.github.tag_result = release_one
-    await env.send("/github https://github.com/owner/repo/releases/tag/v1.0.0")
-    assert env.github.tag_calls == [("owner/repo", "v1.0.0")]
-    tag_message = env.api.messages[-1]
-    assert "نسخه «Version 1.0» از `owner/repo`" in tag_message.text
-    assert rows_for(tag_message)[1][0]["callback_data"].startswith("gh:s:")
+    await env.press("بازگشت به نسخه‌ها")
+    assert "نسخه‌های انتشار `owner/repo`" in env.last()
+    assert env.state.get_session(1001, 1001)["action"] == "gh_releases"
+
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo/releases/tag/v1.0.0")
+    assert env.github.tag_calls[-1] == ("owner/repo", "v1.0.0")
+    assert "نسخه «Version 1.0» از `owner/repo`" in env.last()
+    assert markup_rows(env.last_message())[1] == ["دانلود کد منبع این نسخه (ZIP)"]
 
 
 async def test_github_releases_pagination_and_empty_pages(env: BotEnv) -> None:
     releases = tuple(github_release(tag=f"v{i}.0", title=f"Release {i}", assets=()) for i in range(1, 7))
     env.github.releases_pages[1] = releases
     env.github.releases_pages[2] = (github_release(tag="v0.1", title="Old", assets=()),)
-    repo_cid = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="gh", value={"repo": "owner/repo", "branch": "main", "back": None}
-    )
-    await env.bot.handle_callback(60, make_callback(data=f"gh:l:{repo_cid}:1", message_id=60))
-    edit = env.api.edits[-1]
-    rows = edit.reply_markup["inline_keyboard"]
-    assert rows[-3] == [{"text": "صفحه بعد", "callback_data": f"gh:l:{repo_cid}:2"}]
-    assert rows[-2] == [{"text": "بازگشت به مخزن", "callback_data": f"gh:o:{repo_cid}"}]
-    assert env.api.callbacks[-1] == ("cb1", None, False)
-
-    await env.bot.handle_callback(61, make_callback(data=f"gh:l:{repo_cid}:2", message_id=61))
-    edit = env.api.edits[-1]
-    assert "صفحه 2" in edit.text and "1. Old" in edit.text
-    rows = edit.reply_markup["inline_keyboard"]
-    assert rows[-3] == [{"text": "صفحه قبل", "callback_data": f"gh:l:{repo_cid}:1"}]
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo/releases")
+    assert markup_rows(env.last_message())[-3:] == [
+        ["صفحه بعد"],
+        ["بازگشت به مخزن"],
+        [MENU_HOME],
+    ]
+    await env.press("صفحه بعد")
+    assert "صفحه 2" in env.last() and "1. Old" in env.last()
+    assert markup_rows(env.last_message())[-4:] == [
+        ["1. Old"],
+        ["صفحه قبل"],
+        ["بازگشت به مخزن"],
+        [MENU_HOME],
+    ]
     assert env.github.release_calls[-1] == {"repo": "owner/repo", "page": 2, "per_page": 6}
+    await env.press("صفحه قبل")
+    assert "صفحه 1" in env.last()
 
-    count = len(env.api.edits)
-    await env.bot.handle_callback(62, make_callback(data=f"gh:l:{repo_cid}:3", message_id=62))
-    assert len(env.api.edits) == count
-    assert env.api.callbacks[-1] == ("cb1", "نسخه بیشتری وجود ندارد.", False)
+    env.set_actions(
+        "gh_releases",
+        {"x": {"op": "releases", "repo": "owner/repo", "page": 3, "repo_back": None}},
+    )
+    before = len(env.api.messages)
+    await env.press("x")
+    assert len(env.api.messages) == before + 1
+    assert env.last() == "نسخه بیشتری وجود ندارد."
+    assert markup_rows(env.last_message()) == [["x"], [MENU_HOME]]
 
     env.github.releases_pages[1] = ()
-    await env.bot.handle_callback(63, make_callback(data=f"gh:l:{repo_cid}:1", message_id=63))
-    edit = env.api.edits[-1]
-    assert "این مخزن هنوز نسخه انتشار (Release) ندارد." in edit.text
-    assert "از منوی مخزن می‌توانید کد ZIP شاخه پیش‌فرض را دانلود کنید." in edit.text
-    rows = edit.reply_markup["inline_keyboard"]
-    assert [row[0]["text"] for row in rows] == ["بازگشت به مخزن", "صفحه نسخه‌ها در گیت‌هاب"]
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo/releases")
+    edit_text = env.last()
+    assert "این مخزن هنوز نسخه انتشار (Release) ندارد." in edit_text
+    assert "از دکمه «بازگشت به مخزن» می‌توانید کد ZIP شاخه پیش‌فرض را دانلود کنید." in edit_text
+    assert markup_rows(env.last_message()) == [["بازگشت به مخزن"], [MENU_HOME]]
 
 
-async def test_github_release_without_assets_and_stored_asset_validation(env: BotEnv) -> None:
+async def test_github_release_without_assets_and_action_validation(env: BotEnv) -> None:
     env.github.releases = (github_release(assets=()),)
-    await env.send("/github https://github.com/owner/repo/releases")
-    message = env.api.messages[-1]
-    assert "فایل‌ها: 0" in message.text
-    rows = rows_for(message)
-    rel_cid = callback_data(rows[0][0]).split(":")[2]
-    await env.bot.handle_callback(70, make_callback(data=f"gh:d:{rel_cid}", message_id=70))
-    edit = env.api.edits[-1]
-    assert "این نسخه فایل پیوست ندارد؛ می‌توانید کد منبع همین نسخه را به صورت ZIP دانلود کنید." in edit.text
-    rows = edit.reply_markup["inline_keyboard"]
-    assert [row[0]["text"] for row in rows[:2]] == ["دانلود کد منبع این نسخه (ZIP)", "بازگشت به نسخه‌ها"]
-    assert rows[-1][0]["text"] == "باز کردن نسخه در گیت‌هاب"
+    env.github.tag_result = github_release(assets=())
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo/releases")
+    assert "فایل‌ها: 0" in env.last()
+    await env.press("1. Version 1.0")
+    detail = env.last()
+    assert "این نسخه فایل پیوست ندارد؛ می‌توانید کد منبع همین نسخه را به صورت ZIP دانلود کنید." in detail
+    assert markup_rows(env.last_message()) == [
+        ["دانلود کد منبع این نسخه (ZIP)"],
+        ["بازگشت به نسخه‌ها"],
+        [MENU_HOME],
+    ]
 
-    manual = env.state.add_choice(
-        user_id=1001,
-        chat_id=1001,
-        kind="gh_release",
-        value={
-            "repo": "owner/repo",
-            "repo_cid": rel_cid,
-            "page": 4,
-            "tag": "v2",
-            "title": "",
-            "prerelease": False,
-            "published_at": "",
-            "html_url": "javascript:alert(1)",
-            "body": "b" * 5000,
-            "assets": [
-                {"name": "../../dir/tool.bin", "size": 12, "url": "https://github.com/o/r/releases/download/v2/tool.bin"},
-                {"name": "badurl.bin", "size": 12, "url": "http://evil.example/badurl.bin"},
-                {"name": "", "size": 12, "url": "https://github.com/o/r/releases/download/v2/x.bin"},
-                {"name": "huge.bin", "size": 999_999_999, "url": "https://github.com/o/r/releases/download/v2/huge.bin"},
-                "junk",
-            ],
+    env.set_actions(
+        "gh_release",
+        {
+            "bad url": {
+                "op": "asset",
+                "repo": "owner/repo",
+                "tag": "v2",
+                "name": "badurl.bin",
+                "url": "http://evil.example/badurl.bin",
+                "size": 12,
+            },
+            "no name": {"op": "asset", "repo": "owner/repo", "tag": "v2", "name": "", "url": "https://github.com/o/r/a", "size": 1},
+            "huge": {
+                "op": "asset",
+                "repo": "owner/repo",
+                "tag": "v2",
+                "name": "huge.bin",
+                "url": "https://github.com/o/r/releases/download/v2/huge.bin",
+                "size": 999_999_999,
+            },
+            "traversal": {
+                "op": "asset",
+                "repo": "owner/repo",
+                "tag": "v2",
+                "name": "../../dir/tool.bin",
+                "url": "https://github.com/o/r/releases/download/v2/tool.bin",
+                "size": 12,
+            },
+            "empty tag": {"op": "zip_tag", "repo": "owner/repo", "tag": ""},
+            "bad page": {"op": "releases", "repo": "owner/repo", "page": 0},
+            "bad release tag": {"op": "release", "repo": "owner/repo", "tag": "v 2", "page": 1},
+            "bad repo": {"op": "repo", "repo": "bad name/repo"},
+            "unknown": {"op": "nope"},
         },
     )
-    await env.bot.handle_callback(71, make_callback(data=f"gh:d:{manual}", message_id=71))
-    edit = env.api.edits[-1]
-    assert "نسخه «v2» از `owner/repo`" in edit.text
-    assert "لینک: [مشاهده](https://github.com/owner/repo/releases/tag/v2)" in edit.text
-    assert "tool.bin — 12 بایت" in edit.text
-    assert "huge.bin" not in edit.text and "1 فایل بزرگ‌تر" in edit.text
-    assert "badurl" not in edit.text
-    assert "بازگشت به نسخه‌ها" in [row[0]["text"] for row in edit.reply_markup["inline_keyboard"]]
-    assert edit.reply_markup["inline_keyboard"][0][0]["callback_data"] == f"gh:a:{manual}:0"
-    back = [row[0] for row in edit.reply_markup["inline_keyboard"] if row[0]["text"] == "بازگشت به نسخه‌ها"][0]
-    assert back["callback_data"] == f"gh:l:{rel_cid}:4"
-
-    await env.bot.handle_callback(72, make_callback(data=f"gh:a:{manual}:3"))
-    assert env.api.callbacks[-1] == ("cb1", "حجم این فایل از سقف مجاز دانلود بیشتر است.", True)
-    await env.bot.handle_callback(73, make_callback(data=f"gh:a:{manual}:1"))
-    assert env.api.callbacks[-1] == ("cb1", "این انتخاب دیگر معتبر نیست؛ دوباره منوی نسخه‌ها را باز کنید.", True)
-    await env.bot.handle_callback(74, make_callback(data=f"gh:a:{manual}:9"))
-    assert env.api.callbacks[-1] == ("cb1", "این انتخاب منقضی شده است؛ دوباره /github را بفرستید.", True)
+    for label in ("bad url", "no name", "empty tag", "bad repo"):
+        await env.press(label)
+        assert "این انتخاب دیگر معتبر نیست؛ دوباره" in env.last(), label
+        assert env.last_rows()[-1] == [MENU_HOME]
+    await env.press("huge")
+    assert env.last() == "حجم این فایل از سقف مجاز دانلود بیشتر است."
+    await env.press("bad page")
+    assert "این انتخاب دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید." in env.last()
+    await env.press("bad release tag")
+    assert "این انتخاب دیگر معتبر نیست؛ دوباره «گیت‌هاب» را از منوی پایین بزنید." in env.last()
+    await env.press("unknown")
+    assert env.last() == "این گزینه دیگر فعال نیست؛ از منوی پایین استفاده کنید."
     assert env.state.recent_jobs(1001, limit=5) == []
-    await env.bot.handle_callback(75, make_callback(data=f"gh:a:{manual}:0"))
-    assert env.state.recent_jobs(1001, limit=1)[0]["args"]["name"] == "tool.bin"
 
-
-async def test_github_callback_invalid_expired_wrong_kind_and_queue_error(env: BotEnv) -> None:
-    for data in (
-        "gh",
-        "gh:q",
-        "gh:q:abcd",
-        "gh:q:" + "a" * 40 + ":1",
-        "gh:q:abcd:0",
-        "gh:q:abcd:11",
-        "gh:q:abcd:x",
-        "gh:l:abcd:0",
-        "gh:l:abcd:51",
-        "gh:l:abcd",
-        "gh:x:abcd:1",
-        "gh:q::1",
-    ):
-        await env.bot.handle_callback(env.next_id(), make_callback(data=data))
-        assert env.api.callbacks[-1] == ("cb1", "این دکمه دیگر فعال نیست.", True), data
-    await env.bot.handle_callback(80, make_callback(data="gh:o:abcd:1"))
-    assert env.api.callbacks[-1] == ("cb1", "این دکمه دیگر فعال نیست.", True)
-
-    expired = "این انتخاب منقضی شده است؛ دوباره /github را بفرستید."
-    for data in (
-        "gh:q:missing:1",
-        "gh:o:missing",
-        "gh:l:missing:1",
-        "gh:d:missing",
-        "gh:s:missing",
-        "gh:a:missing",
-        "gh:a:missing:0",
-        "gh:a:missing:-1",
-        "gh:a:missing:50",
-    ):
-        await env.bot.handle_callback(env.next_id(), make_callback(data=data))
-        assert env.api.callbacks[-1] == ("cb1", expired, True), data
-    await env.bot.handle_callback(
-        env.next_id(), make_callback(data="gh:z:missing")
-    )
-    assert env.api.callbacks[-1] == (
-        "cb1",
-        "این انتخاب دیگر معتبر نیست؛ دوباره منوی مخزن را باز کنید.",
-        True,
-    )
-
-    search_choice = env.state.add_choice(user_id=1001, chat_id=1001, kind="gh_search", value={"query": "q"})
-    repo_choice = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="gh", value={"repo": "owner/repo", "branch": "main", "back": None}
-    )
-    release_choice = env.state.add_choice(
-        user_id=1001,
-        chat_id=1001,
-        kind="gh_release",
-        value={"repo": "owner/repo", "tag": "v1", "assets": [], "body": "", "title": "T"},
-    )
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:o:{search_choice}"))
-    assert env.api.callbacks[-1] == ("cb1", expired, True)
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:q:{repo_choice}:1"))
-    assert env.api.callbacks[-1] == ("cb1", expired, True)
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:l:{release_choice}:1"))
-    assert env.api.callbacks[-1] == ("cb1", expired, True)
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:z:{release_choice}"))
-    assert env.api.callbacks[-1] == (
-        "cb1",
-        "این انتخاب دیگر معتبر نیست؛ دوباره منوی مخزن را باز کنید.",
-        True,
-    )
-
-    env.github.repo_result = github_repo()
-    env.github.releases = (github_release(),)
-    for bad_value in (
-        {"repo": "owner/repo", "branch": None},
-        {"repo": "owner/repo", "branch": ""},
-        {"repo": "owner/repo", "branch": "b" * 201},
-        {"repo": "owner/repo", "branch": 5},
-    ):
-        bad = env.state.add_choice(user_id=1001, chat_id=1001, kind="gh", value=bad_value)
-        await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:z:{bad}"))
-        assert env.api.callbacks[-1] == (
-            "cb1",
-            "این انتخاب دیگر معتبر نیست؛ دوباره منوی مخزن را باز کنید.",
-            True,
-        )
-
-    for value in ({"repo": "bad name/repo", "branch": "main"}, {"repo": "owner/repo", "branch": None, "back": "x"}):
-        bad = env.state.add_choice(user_id=1001, chat_id=1001, kind="gh", value=value)
-        await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:o:{bad}"))
-        if value["repo"].startswith("bad"):
-            assert env.api.callbacks[-1] == ("cb1", expired, True)
-        else:
-            assert env.api.callbacks[-1] == ("cb1", None, False)
-            assert env.github.repo_calls[-1] == "owner/repo"
-
-    bad_release = env.state.add_choice(
-        user_id=1001,
-        chat_id=1001,
-        kind="gh_release",
-        value={"repo": "bad name/repo", "tag": "v1"},
-    )
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:d:{bad_release}"))
-    assert env.api.callbacks[-1] == (
-        "cb1",
-        "این انتخاب دیگر معتبر نیست؛ دوباره /github را بفرستید.",
-        True,
-    )
-    no_tag = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="gh_release", value={"repo": "owner/repo", "tag": ""}
-    )
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:s:{no_tag}"))
-    assert env.api.callbacks[-1] == ("cb1", expired, True)
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:s:{release_choice}:1"))
-    assert env.api.callbacks[-1] == ("cb1", "این دکمه دیگر فعال نیست.", True)
-    await env.bot.handle_callback(env.next_id(), make_callback(data=f"gh:s:{release_choice}"))
-    assert env.api.callbacks[-1] == ("cb1", "دانلود در صف قرار گرفت.", False)
-    assert env.state.recent_jobs(1001, limit=1)[0]["args"]["ref_type"] == "tag"
-    env.finish_job(env.last_job()["id"])
-
-    await env.send("/wiki existing")
-    existing = env.last_job()
-    before_jobs = len(env.state.recent_jobs(1001, limit=10))
-    await env.bot.handle_callback(90, make_callback(data=f"gh:z:{repo_choice}"))
-    assert env.api.callbacks[-1] == (
-        "cb1",
-        "یک درخواست شما در حال انجام است. ابتدا آن را تمام کنید یا لغو کنید.",
-        True,
-    )
-    assert "یک درخواست شما در حال انجام است" in env.last()
-    assert env.state.get_choice(repo_choice, user_id=1001, chat_id=1001) is not None
-    assert len(env.state.recent_jobs(1001, limit=10)) == before_jobs
-    env.finish_job(existing["id"])
-    await env.bot.handle_callback(91, make_callback(data=f"gh:z:{repo_choice}", callback_id="cb2"))
-    assert env.api.callbacks[-1] == ("cb2", "دانلود در صف قرار گرفت.", False)
+    env.set_actions("gh_release", {"traversal": {"op": "asset", "repo": "owner/repo", "tag": "v2", "name": "../../dir/tool.bin", "url": "https://github.com/o/r/releases/download/v2/tool.bin", "size": 12}})
+    await env.press("traversal")
     job = env.last_job()
-    assert job["source_update_id"] == 91
-
-    duplicate_choice = env.state.add_choice(
-        user_id=1001, chat_id=1001, kind="gh", value={"repo": "owner/repo", "branch": "dev", "back": None}
-    )
-    await env.bot.handle_callback(91, make_callback(data=f"gh:z:{duplicate_choice}"))
-    assert env.api.callbacks[-1] == ("cb1", "این درخواست قبلاً ثبت شده است.", False)
-    assert env.state.get_choice(duplicate_choice, user_id=1001, chat_id=1001) is not None
+    assert job["kind"] == "gh_asset"
+    assert job["args"]["name"] == "tool.bin"
 
 
-async def test_github_menu_edit_fallback_and_failures(env: BotEnv) -> None:
-    env.github.repo_result = github_repo()
-    env.github.releases = (github_release(),)
+async def test_github_screen_failures_keep_or_reset_keyboard(env: BotEnv) -> None:
     env.github.search_result = RepoSearchPage(
         query="q", page=1, total_count=1, items=(github_repo(),), has_next=False
     )
-    await env.send("/github q")
-    message = env.api.messages[-1]
-    cid = callback_data(rows_for(message)[0][0]).split(":")[2]
-    repo_choice = env.state.get_choice(cid, user_id=1001, chat_id=1001)
-    search_id = repo_choice["value"]["back"]["cid"]
+    env.github.repo_result = github_repo()
+    env.github.releases = (github_release(),)
+    await env.press(BTN_GITHUB)
+    await env.send("q")
+    assert markup_rows(env.last_message()) == [["1. owner/repo"], [MENU_HOME]]
 
-    env.api.edit_error = BaleError("bad request", code=400)
-    before = len(env.api.messages)
-    await env.bot.handle_callback(100, make_callback(data=f"gh:q:{search_id}:1", message_id=5))
-    assert env.api.edits == []
-    assert len(env.api.messages) == before + 1
-    assert "جستجوی گیت‌هاب برای: q" in env.last()
-    assert env.api.callbacks[-1] == ("cb1", None, False)
+    env.github.repo_error = GitHubError("مخزن پیدا نشد یا عمومی نیست.")
+    await env.press("1. owner/repo")
+    assert env.last() == "مخزن پیدا نشد یا عمومی نیست."
+    assert markup_rows(env.last_message()) == [["1. owner/repo"], [MENU_HOME]]
+    assert env.state.get_session(1001, 1001)["action"] == "gh_search"
+    env.github.repo_error = None
 
-    env.api.edit_error = BaleError("Bad Request: message is not modified", code=400)
-    before = len(env.api.messages)
-    await env.bot.handle_callback(101, make_callback(data=f"gh:q:{search_id}:1", message_id=5))
-    assert len(env.api.messages) == before
-    assert env.api.edits == []
-    assert env.api.callbacks[-1] == ("cb1", None, False)
+    await env.press("1. owner/repo")
+    assert env.state.get_session(1001, 1001)["action"] == "gh_repo"
+    env.github.release_error = GitHubError("مخزن پیدا نشد یا عمومی نیست.")
+    await env.press("نسخه‌ها و فایل‌ها")
+    assert env.last() == "مخزن پیدا نشد یا عمومی نیست."
+    assert env.last_rows() == [
+        ["دانلود کد ZIP (شاخه main)"],
+        ["نسخه‌ها و فایل‌ها"],
+        ["بازگشت به نتایج"],
+        [MENU_HOME],
+    ]
+    env.github.release_error = None
 
-    env.api.edit_error = None
-    before = len(env.api.messages)
-    await env.bot.handle_callback(102, make_callback(data=f"gh:q:{search_id}:1", message_id=None))
-    assert env.api.edits == []
-    assert len(env.api.messages) == before + 1
-
-    env.api.edit_error = BaleError("denied", code=401)
-    with pytest.raises(BotFatalError):
-        await env.bot.handle_callback(103, make_callback(data=f"gh:q:{search_id}:1", message_id=5))
-    env.api.edit_error = None
+    await env.press("نسخه‌ها و فایل‌ها")
+    assert env.state.get_session(1001, 1001)["action"] == "gh_releases"
+    env.github.tag_error = GitHubError("این نسخه در گیت‌هاب پیدا نشد.")
+    await env.press("1. Version 1.0")
+    assert env.last() == "این نسخه در گیت‌هاب پیدا نشد."
+    assert env.last_rows()[0] == ["1. Version 1.0"]
+    env.github.tag_error = None
 
     env.github.search_error = GitHubError("محدودیت یا ممنوعیت درخواست از گیت‌هاب؛ کمی بعد دوباره تلاش کنید.")
-    count = len(env.api.edits)
-    before = len(env.api.messages)
-    await env.bot.handle_callback(104, make_callback(data=f"gh:q:{search_id}:1", message_id=5))
-    assert len(env.api.edits) == count and len(env.api.messages) == before
-    assert env.api.callbacks[-1] == (
-        "cb1",
-        "محدودیت یا ممنوعیت درخواست از گیت‌هاب؛ کمی بعد دوباره تلاش کنید.",
-        True,
-    )
+    await env.press(BTN_GITHUB)
+    await env.send("q")
+    assert env.last() == "محدودیت یا ممنوعیت درخواست از گیت‌هاب؛ کمی بعد دوباره تلاش کنید."
+    assert_main_menu(env.last_message())
     env.github.search_error = None
 
     env.github.repo_error = GitHubError("مخزن پیدا نشد یا عمومی نیست.")
-    await env.bot.handle_callback(105, make_callback(data=f"gh:o:{cid}", message_id=5))
-    assert env.api.callbacks[-1] == ("cb1", "مخزن پیدا نشد یا عمومی نیست.", True)
-    await env.send("/github owner/missing")
+    await env.press(BTN_GITHUB)
+    await env.send("owner/missing")
     assert env.last() == "مخزن پیدا نشد یا عمومی نیست."
+    assert_main_menu(env.last_message())
     env.github.repo_error = None
 
     env.github.release_error = GitHubError("مخزن پیدا نشد یا عمومی نیست.")
-    await env.send("/github https://github.com/owner/missing/releases")
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/missing/releases")
     assert env.last() == "مخزن پیدا نشد یا عمومی نیست."
+    assert_main_menu(env.last_message())
     env.github.release_error = None
 
     env.github.tag_error = GitHubError("این نسخه در گیت‌هاب پیدا نشد.")
-    await env.send("/github https://github.com/owner/repo/releases/tag/v9")
+    await env.press(BTN_GITHUB)
+    await env.send("https://github.com/owner/repo/releases/tag/v9")
     assert env.last() == "این نسخه در گیت‌هاب پیدا نشد."
+    assert_main_menu(env.last_message())
 
 
-async def test_handle_update_dispatches_message_and_callback(env: BotEnv) -> None:
-    await env.bot.handle_update(1, {"update_id": 1, "message": {"from": {"id": 1001}, "chat": {"id": 1001, "type": "private"}, "text": "/id"}})
-    assert env.last() == "شناسه کاربری شما: 1001\nشناسه گفتگو: 1001"
+async def test_github_queue_error_and_duplicate_inside_repo_screen(env: BotEnv) -> None:
+    env.github.repo_result = github_repo()
+    await env.press(BTN_GITHUB)
+    await env.send("owner/repo")
+    assert env.state.get_session(1001, 1001)["action"] == "gh_repo"
+    repo_session_rows = env.last_rows()
+
+    await env.press(BTN_WIKI)
+    await env.send("existing")
+    existing = env.last_job()
+    await env.press(BTN_GITHUB)
+    await env.send("owner/repo")
+    await env.press("دانلود کد ZIP (شاخه main)")
+    assert "یک درخواست شما در حال انجام است" in env.last()
+    assert env.last_rows() == repo_session_rows
+    assert env.state.get_session(1001, 1001)["action"] == "gh_repo"
+    assert len(env.state.recent_jobs(1001, limit=10)) == 1
+    env.finish_job(existing["id"])
+
+    await env.press("دانلود کد ZIP (شاخه main)", update_id=42)
+    job = env.last_job()
+    assert f"شناسه: {job['id']}" in env.last()
+    env.finish_job(job["id"])
+    await env.press("دانلود کد ZIP (شاخه main)", update_id=42)
+    assert env.last() == "این درخواست قبلاً ثبت شده است."
+    assert env.last_rows() == repo_session_rows
+    assert len(env.state.recent_jobs(1001, limit=10)) == 2
+
+
+async def test_yt_result_actions_validation_and_enqueue(env: BotEnv) -> None:
+    missing = env.state.add_choice(
+        user_id=1001, chat_id=1001, kind="other", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
+    )
+    env.set_actions(
+        "yt_results",
+        {
+            "missing": {"op": "yt", "cid": "nope", "mode": "v"},
+            "wrong kind": {"op": "yt", "cid": missing, "mode": "v"},
+            "bad mode": {"op": "yt", "cid": missing, "mode": "x"},
+        },
+    )
+    yt_rows = [["missing"], ["wrong kind"], ["bad mode"], [MENU_HOME]]
+    await env.press("missing")
+    assert "این انتخاب منقضی شده است؛ دوباره «جستجوی یوتیوب» را از منوی پایین بزنید." in env.last()
+    assert env.last_rows() == yt_rows
+    await env.press("wrong kind")
+    assert "این انتخاب منقضی شده است؛ دوباره «جستجوی یوتیوب» را از منوی پایین بزنید." in env.last()
+    await env.press("bad mode")
+    assert env.last() == "این گزینه دیگر فعال نیست؛ از منوی پایین استفاده کنید."
+    assert env.last_rows() == yt_rows
+
+    for value in ({"url": "https://evil.example/watch?v=dQw4w9WgXcQ"}, {"url": 123}, {}):
+        bad = env.state.add_choice(user_id=1001, chat_id=1001, kind="yt", value=value)
+        env.set_actions("yt_results", {"tap": {"op": "yt", "cid": bad, "mode": "v"}})
+        await env.press("tap")
+        assert "این انتخاب دیگر معتبر نیست؛ دوباره «جستجوی یوتیوب» را از منوی پایین بزنید." in env.last()
+        assert env.state.get_choice(bad, user_id=1001, chat_id=1001) is None
+    assert env.state.recent_jobs(1001, limit=5) == []
+
+    env.state.set_quality(1001, "720")
+    video_choice = env.state.add_choice(
+        user_id=1001,
+        chat_id=1001,
+        kind="yt",
+        value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "My *Video*"},
+    )
+    env.set_actions("yt_results", {"ویدیو 1": {"op": "yt", "cid": video_choice, "mode": "v"}})
+    uid = await env.press("ویدیو 1")
+    reply = env.last()
+    assert "دانلود ویدیو ثبت شد: My ∗Video∗" in reply
+    assert f"دکمه «{BTN_STATUS}»" in reply
+    job = env.last_job()
+    assert job["kind"] == "youtube"
+    assert job["args"] == {
+        "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "kind": "video",
+        "quality": "720",
+    }
+    assert job["source_update_id"] == uid
+    assert env.state.get_choice(video_choice, user_id=1001, chat_id=1001) is None
+    assert env.last_rows() == [["ویدیو 1"], [MENU_HOME]]
+    env.finish_job(job["id"])
+
+    audio_choice = env.state.add_choice(
+        user_id=1001,
+        chat_id=1001,
+        kind="yt",
+        value={"url": "https://www.youtube.com/watch?v=abcdefghijk", "title": ""},
+    )
+    env.set_actions("yt_results", {"صدا 1": {"op": "yt", "cid": audio_choice, "mode": "a"}})
+    await env.press("صدا 1")
+    audio_job = env.last_job()
+    assert audio_job["args"]["kind"] == "audio"
+    assert audio_job["args"]["quality"] == "best"
+    assert "دانلود صدا ثبت شد: ویدیوی یوتیوب" in env.last()
+    assert env.state.get_choice(audio_choice, user_id=1001, chat_id=1001) is None
+
+
+async def test_yt_result_choice_scoped_and_queue_error_keeps_choice(env: BotEnv) -> None:
+    foreign = env.state.add_choice(
+        user_id=2002, chat_id=2002, kind="yt", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
+    )
+    env.set_actions("yt_results", {"tap": {"op": "yt", "cid": foreign, "mode": "v"}})
+    await env.press("tap")
+    assert "این انتخاب منقضی شده است" in env.last()
+    assert env.state.get_choice(foreign, user_id=2002, chat_id=2002) is not None
+
+    await env.press(BTN_WIKI)
+    await env.send("existing")
+    existing = env.last_job()
     choice_id = env.state.add_choice(
         user_id=1001, chat_id=1001, kind="yt", value={"url": "https://youtu.be/dQw4w9WgXcQ", "title": "T"}
     )
-    await env.bot.handle_update(2, {"update_id": 2, "callback_query": make_callback(data=f"yt:{choice_id}:v")})
-    assert env.api.callbacks[-1] == ("cb1", "دانلود در صف قرار گرفت.", False)
+    env.set_actions("yt_results", {"tap": {"op": "yt", "cid": choice_id, "mode": "v"}})
+    await env.press("tap")
+    assert "یک درخواست شما در حال انجام است" in env.last()
+    assert env.last_rows() == [["tap"], [MENU_HOME]]
+    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is not None
+    env.finish_job(existing["id"])
+    await env.press("tap")
+    assert "دانلود ویدیو ثبت شد" in env.last()
+    assert env.state.get_choice(choice_id, user_id=1001, chat_id=1001) is None
+
+
+async def test_screen_session_unknown_label_and_menu_override(env: BotEnv) -> None:
+    env.set_actions("gh_repo", {"x": {"op": "repo", "repo": "owner/repo", "back": None}})
+    await env.send("not a button")
+    assert env.last() == "گزینه نامعتبر است؛ از دکمه‌های منوی پایین استفاده کنید."
+    assert env.last_rows() == [["x"], [MENU_HOME]]
+    await env.press(BTN_YT_SEARCH)
+    assert env.state.get_session(1001, 1001)["action"] == "input"
+    await env.send("x")
+    assert "درخواست ثبت شد." in env.last()
+    assert env.state.recent_jobs(1001, limit=1)[0]["kind"] == "yt_search"
+    assert_main_menu(env.last_message())
+
+
+async def test_handle_update_dispatches_message_and_callback(env: BotEnv) -> None:
+    await env.bot.handle_update(
+        1,
+        {"update_id": 1, "message": {"from": {"id": 1001}, "chat": {"id": 1001, "type": "private"}, "text": "/id"}},
+    )
+    assert env.last() == "شناسه کاربری شما: 1001\nشناسه گفتگو: 1001"
+    await env.bot.handle_update(2, {"update_id": 2, "callback_query": make_callback(data="yt:abc:v")})
+    assert env.api.callbacks[-1] == (
+        "cb1",
+        "این دکمه دیگر فعال نیست؛ از دکمه‌های منوی پایین استفاده کنید.",
+        True,
+    )
     await env.bot.handle_update(3, {"update_id": 3, "edited_message": {}})
     await env.bot.handle_update(4, {"update_id": 4})
     await env.bot.handle_update(5, {"update_id": 5, "message": "junk", "callback_query": 5})
@@ -1406,7 +1431,9 @@ async def test_drain_pending_processes_and_marks(env: BotEnv) -> None:
     ]
 
 
-async def test_drain_pending_stops_near_deadline_and_on_fatal(env: BotEnv, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_drain_pending_stops_near_deadline_and_on_fatal(
+    env: BotEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     env.state.store_updates(
         [
             {"update_id": 10, "message": {"from": {"id": 1001}, "chat": {"id": 1001, "type": "private"}, "text": "/id"}},
@@ -1549,9 +1576,9 @@ async def test_run_bot_get_me_non_dict_is_transient(make_config: Any) -> None:
         run_env["state"].close()
 
 
-async def test_run_bot_set_commands_error_is_suppressed(make_config: Any) -> None:
+async def test_run_bot_delete_commands_error_is_suppressed(make_config: Any) -> None:
     run_env = make_run_env(make_config)
-    run_env["api"].set_commands_error = BaleError("no", code=500)
+    run_env["api"].delete_commands_error = BaleError("no", code=500)
     run_env["api"].update_provider = idle_provider
     try:
         rc = await run_bot(
@@ -1564,9 +1591,28 @@ async def test_run_bot_set_commands_error_is_suppressed(make_config: Any) -> Non
             shutdown_grace=0.5,
         )
         assert rc == EXIT_OK
-        assert run_env["api"].commands is None
+        assert run_env["api"].commands_deleted is False
         assert run_env["api"].get_updates_calls
         assert run_env["telegram"].started and run_env["telegram"].closed
+    finally:
+        run_env["state"].close()
+
+
+async def test_run_bot_deletes_commands(make_config: Any) -> None:
+    run_env = make_run_env(make_config)
+    run_env["api"].update_provider = idle_provider
+    try:
+        rc = await run_bot(
+            run_env["config"],
+            segment_seconds=6.3,
+            state=run_env["state"],
+            api=run_env["api"],
+            delivery=run_env["delivery"],
+            services=run_env["services"],
+            shutdown_grace=0.5,
+        )
+        assert rc == EXIT_OK
+        assert run_env["api"].commands_deleted is True
     finally:
         run_env["state"].close()
 
